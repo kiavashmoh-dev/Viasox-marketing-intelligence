@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Fake Claude Messages API for local testing of the research agent loop
- * (src/api/claudeAgent.ts). Node built-ins only. No real key, no network.
+ * (src/next/core/claudeAgent.ts). Node built-ins only. No real key, no network.
  *
  *   node scripts/dev/fake-anthropic.mjs
  *   then in the app's DEV build:

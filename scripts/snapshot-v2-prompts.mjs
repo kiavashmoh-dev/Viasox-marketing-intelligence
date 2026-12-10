@@ -51,7 +51,7 @@ import {
   buildBriefWritePrompt,
   buildRegenPrompt,
   buildFinalReviewPrompt,
-} from '${ROOT.replace(/\\/g, '/')}/src/factory2/v2Prompts';
+} from '${ROOT.replace(/\\/g, '/')}/src/legacy/factory2/v2Prompts';
 
 const mkTask = (over = {}) => ({
   parsed: { name: 'SNAPSHOT-TASK', rawText: 'snapshot', product: 'Ankle Compression Socks' },

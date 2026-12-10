@@ -5,7 +5,7 @@
  * Reads the 3 Viasox review CSVs (EasyStretch, Compression, Ankle Compression),
  * runs the same deterministic analysis pipeline used at runtime
  * (pattern matching + two-layer segmentation), and writes the result as
- * src/data/reviewAnalysis.json — which is then statically imported at build time.
+ * src/legacy/data/reviewAnalysis.json — which is then statically imported at build time.
  *
  * Usage:
  *   node scripts/preprocess-reviews.mjs
@@ -22,7 +22,7 @@ import Papa from 'papaparse';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = path.resolve(PROJECT_ROOT, '..', 'VSX Intelligence CSV Data Files');
-const OUTPUT_PATH = path.resolve(PROJECT_ROOT, 'src', 'data', 'reviewAnalysis.json');
+const OUTPUT_PATH = path.resolve(PROJECT_ROOT, 'src', 'legacy', 'data', 'reviewAnalysis.json');
 
 // ─── CSV Files ──────────────────────────────────────────────────────────────
 
@@ -32,7 +32,7 @@ const CSV_FILES = [
   { file: 'Viasox Reviews W Email - Ankle Compression.csv', product: 'Ankle Compression' },
 ];
 
-// ─── Patterns (replicated from src/engine/patterns.ts) ──────────────────────
+// ─── Patterns (replicated from src/legacy/engine/patterns.ts) ──────────────────────
 
 const PAIN_PATTERNS = {
   sock_marks: /\b(mark|indent|ring|line|groove|imprint|red ring|left.{0,10}mark|dig(ging)? in)\b/i,

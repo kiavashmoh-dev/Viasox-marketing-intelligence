@@ -33,8 +33,8 @@ import {
   buildRegenPrompt,
   buildBrainstormPrompt,
   buildDirectionSynthesisPrompt,
-} from './src/factory2/v2Prompts';
-import { ECOM_FRAMEWORKS } from './src/factory2/v2Types';
+} from './src/legacy/factory2/v2Prompts';
+import { ECOM_FRAMEWORKS } from './src/legacy/factory2/v2Types';
 
 const parsed: any = {
   name: 'Smoke Task', product: 'EasyStretch', adType: 'Ecom Style',

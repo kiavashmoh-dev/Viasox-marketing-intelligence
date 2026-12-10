@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Renders `exampleUgcDocument()` through the real `src/factory2/ugcDocx.ts`
+ * Renders `exampleUgcDocument()` through the real `src/legacy/factory2/ugcDocx.ts`
  * (esbuild-bundled, `?raw` template parts inlined) and verifies the result
- * against the ground truth `src/factory2/docxTemplate/EXAMPLE-UGC-brief.docx`:
+ * against the ground truth `src/legacy/factory2/docxTemplate/EXAMPLE-UGC-brief.docx`:
  *
  *   (a) text diff — paragraph texts of both document.xml parts, whitespace-
  *       normalized (the example's "BRIEF INFo" typo is normalized away),
@@ -31,7 +31,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 const JSZip = require('jszip');
 
-const EXAMPLE = path.join(ROOT, 'src/factory2/docxTemplate/EXAMPLE-UGC-brief.docx');
+const EXAMPLE = path.join(ROOT, 'src/legacy/factory2/docxTemplate/EXAMPLE-UGC-brief.docx');
 const OUT_DIR = path.join(ROOT, 'scratch-out');
 const OUT_DOCX = path.join(OUT_DIR, 'example-render.docx');
 const RENDER_DIR = path.join(OUT_DIR, 'render');
@@ -67,8 +67,8 @@ const rawPlugin = {
 };
 
 const ENTRY = `
-export { buildUgcDocxBlob, buildUgcDocumentXml } from './src/factory2/ugcDocx';
-export { exampleUgcDocument } from './src/factory2/ugcDocModel';
+export { buildUgcDocxBlob, buildUgcDocumentXml } from './src/legacy/factory2/ugcDocx';
+export { exampleUgcDocument } from './src/legacy/factory2/ugcDocModel';
 `;
 const tmp = mkdtempSync(path.join(tmpdir(), 'ugcdocx-'));
 const outfile = path.join(tmp, 'entry.cjs');

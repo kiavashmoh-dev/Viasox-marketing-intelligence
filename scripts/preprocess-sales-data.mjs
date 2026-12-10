@@ -16,7 +16,7 @@
  *   - Viasox Reviews W Email - *.csv (128K reviews — loaded into memory)
  *
  * Output:
- *   src/data/salesEnrichment.json
+ *   src/legacy/data/salesEnrichment.json
  */
 
 import fs from 'fs';
@@ -28,7 +28,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = path.resolve(PROJECT_ROOT, '..', 'VSX Intelligence CSV Data Files');
-const OUTPUT_PATH = path.resolve(PROJECT_ROOT, 'src', 'data', 'salesEnrichment.json');
+const OUTPUT_PATH = path.resolve(PROJECT_ROOT, 'src', 'legacy', 'data', 'salesEnrichment.json');
 
 // ─── Product Type Mapping ────────────────────────────────────────────────────
 // Maps Shopify "Product type" values to our 3 product categories.
@@ -55,7 +55,7 @@ const PRODUCT_TYPE_MAP = {
   'Socks':                     'Other',
 };
 
-// ─── Segment Patterns (identical to src/engine/patterns.ts) ──────────────────
+// ─── Segment Patterns (identical to src/legacy/engine/patterns.ts) ──────────────────
 // Copied verbatim to ensure identical tagging. If patterns.ts changes, update here.
 
 const IDENTITY_SEGMENT_PATTERNS = {

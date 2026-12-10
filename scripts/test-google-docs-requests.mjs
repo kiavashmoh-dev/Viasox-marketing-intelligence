@@ -4,7 +4,7 @@
  *
  *   PATH="$HOME/local/node/bin:$PATH" node scripts/test-google-docs-requests.mjs
  *
- * esbuild-bundles `src/api/googleDocs.ts` (same pattern as smoke-v2-ecom.mjs),
+ * esbuild-bundles `src/legacy/api/googleDocs.ts` (same pattern as smoke-v2-ecom.mjs),
  * runs the builders on `exampleUgcDocument()` and replays the requests
  * against a tiny simulator of a Docs tab body that applies insertText /
  * insertTable / deleteContentRange to a virtual index model using Google's
@@ -26,8 +26,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 
 const ENTRY = `
-export * from './src/api/googleDocs';
-export { exampleUgcDocument } from './src/factory2/ugcDocModel';
+export * from './src/legacy/api/googleDocs';
+export { exampleUgcDocument } from './src/legacy/factory2/ugcDocModel';
 `;
 const tmp = mkdtempSync(path.join(tmpdir(), 'gdocs-test-'));
 const outfile = path.join(tmp, 'entry.cjs');
