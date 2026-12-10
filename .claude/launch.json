@@ -6,6 +6,24 @@
       "runtimeExecutable": "/Users/kiavashmohammadi/local/node/bin/npm",
       "runtimeArgs": ["run", "dev"],
       "port": 5173
+    },
+    {
+      "name": "fake-trendtrack",
+      "runtimeExecutable": "/Users/kiavashmohammadi/local/node/bin/node",
+      "runtimeArgs": ["/Users/kiavashmohammadi/Desktop/VIASOX/viasox-marketing-intelligence/scripts/dev/fake-trendtrack-mcp.mjs"],
+      "port": 8788
+    },
+    {
+      "name": "fake-anthropic",
+      "runtimeExecutable": "/Users/kiavashmohammadi/local/node/bin/node",
+      "runtimeArgs": ["/Users/kiavashmohammadi/Desktop/VIASOX/viasox-marketing-intelligence/scripts/dev/fake-anthropic.mjs"],
+      "port": 8789
+    },
+    {
+      "name": "trendtrack-proxy-dev",
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": ["/Users/kiavashmohammadi/Desktop/VIASOX/viasox-marketing-intelligence/scripts/dev/run-trendtrack-proxy.sh"],
+      "port": 8787
     }
   ]
 }

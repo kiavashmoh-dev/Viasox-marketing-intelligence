@@ -1,0 +1,61 @@
+# Viasox TrendTrack Proxy — Cloudflare Worker
+#
+# Read-only TrendTrack tools for the Daily Ad Research Agent module. The
+# browser runs the Claude tool loop; this Worker holds the TrendTrack API
+# key, lists TrendTrack's MCP tools (filtered to a read-only allowlist) and
+# executes tool calls. A fourth Worker rather than a route on an existing
+# one, so nothing that already works changes (house rule: strictly
+# additive).
+#
+# SETUP (one time):
+#   cd trendtrack-proxy
+#   npx wrangler secret put TRENDTRACK_API_KEY
+#     -> paste the workspace API key from TrendTrack workspace settings > API
+#        (starts tt_live_). It is a secret: never put it in this file.
+#   npx wrangler deploy
+#   -> https://viasox-trendtrack-proxy.kiavashmoh.workers.dev
+#
+# LOCAL RUN: trendtrack-proxy/.dev.vars (gitignored) holds fake values and
+# points the Worker at scripts/dev/fake-trendtrack-mcp.mjs on port 8788.
+#   node scripts/dev/fake-trendtrack-mcp.mjs
+#   cd trendtrack-proxy && npx wrangler dev --port 8787 --local
+
+name = "viasox-trendtrack-proxy"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+
+# Served on the workers.dev address only; no per-version preview addresses.
+workers_dev = true
+preview_urls = false
+
+[vars]
+# Browser origins allowed to call every route except GET /.
+ALLOWED_ORIGINS = "https://kiavashmoh-dev.github.io,http://localhost:5173"
+
+# SHA-256 hex of the team password the app already asks for (the same value
+# as EXPECTED_HASH in src/utils/hash.ts, already public). The browser sends
+# the password as X-Access-Code; the Worker hashes it and compares.
+ACCESS_HASH = "0e26117e73101e733d6d7e65033838b1ef6899fc627b0121be2bb018c54d5ae3"
+
+# TrendTrack MCP server (Streamable HTTP) and REST base for /v1/me and /v1/usage.
+TRENDTRACK_MCP_URL = "https://api.trendtrack.io/v1/mcp"
+TRENDTRACK_API_URL = "https://api.trendtrack.io"
+
+# "1" serves three canned tools and canned results with no key, for screen
+# testing. Keep "0" in production.
+MOCK = "0"
+
+# The proxy refuses paid TrendTrack calls (402 credit_floor) when the shared
+# credit pool is below this many credits, so the pool the Claude connector
+# also uses is never emptied. The free tools (usage_get, lookup,
+# list_brandtracker_folders) still work. Set "0" to switch the floor off.
+MIN_CREDITS_FLOOR = "3000"
+
+# Per-caller rate limit on POST /call: 60 calls a minute per IP address, then
+# 429 proxy_rate_limited with Retry-After: 60. namespace_id is any number
+# unique to this account's rate limiters. If the binding is missing the
+# Worker skips the check.
+[[ratelimits]]
+name = "CALL_LIMITER"
+namespace_id = "1001"
+simple = { limit = 60, period = 60 }

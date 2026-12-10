@@ -19,6 +19,8 @@ import AutopilotBriefs from './components/modules/AutopilotBriefs';
 import Factory2 from './components/factory2/Factory2';
 import InspirationBank from './components/modules/InspirationBank';
 import MemoryVault from './components/modules/MemoryVault';
+import DailyAdResearch from './components/modules/DailyAdResearch';
+import ReferenceLibrary from './components/modules/ReferenceLibrary';
 import { useAnalysis } from './hooks/useAnalysis';
 
 export default function App() {
@@ -26,9 +28,15 @@ export default function App() {
   const [apiKey, setApiKey] = useState(() => sessionStorage.getItem('claude_api_key') ?? '');
   const [activeModule, setActiveModule] = useState<ModuleId | null>(null);
   const [conceptAngleContext, setConceptAngleContext] = useState<ConceptContext | null>(null);
+  // The team password, kept in memory only (never storage): the Daily Ad
+  // Research Agent sends it to the TrendTrack proxy as its access code.
+  const [accessCode, setAccessCode] = useState('');
   const { analysis, resourceContext, progress, error: analysisError, processFiles } = useAnalysis();
 
-  const handleAuthSuccess = () => setView('apikey');
+  const handleAuthSuccess = (password: string) => {
+    setAccessCode(password);
+    setView('apikey');
+  };
 
   const handleApiKey = (key: string) => {
     setApiKey(key);
@@ -149,6 +157,15 @@ export default function App() {
           <CustomerReviews {...moduleProps} />
         ) : activeModule === 'factory-tour' ? (
           <FactoryTour onBack={handleBackToDashboard} onOpenFactory={() => handleModuleSelect('autopilot')} />
+        ) : activeModule === 'adresearch' ? (
+          <DailyAdResearch
+            apiKey={apiKey}
+            accessCode={accessCode}
+            onBack={handleBackToDashboard}
+            onOpenLibrary={() => handleModuleSelect('reflibrary')}
+          />
+        ) : activeModule === 'reflibrary' ? (
+          <ReferenceLibrary onBack={handleBackToDashboard} onOpenResearch={() => handleModuleSelect('adresearch')} />
         ) : null;
 
       return (

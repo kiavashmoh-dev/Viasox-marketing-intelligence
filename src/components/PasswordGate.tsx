@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { verifyPassword } from '../utils/hash';
 
 interface Props {
-  onSuccess: () => void;
+  /** Receives the typed password: it doubles as the access code for the
+   *  TrendTrack proxy. The caller keeps it in memory only. */
+  onSuccess: (password: string) => void;
 }
 
 export default function PasswordGate({ onSuccess }: Props) {
@@ -16,7 +18,7 @@ export default function PasswordGate({ onSuccess }: Props) {
     setError('');
     const valid = await verifyPassword(password);
     if (valid) {
-      onSuccess();
+      onSuccess(password);
     } else {
       setError('Incorrect password');
     }

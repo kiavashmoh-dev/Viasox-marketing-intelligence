@@ -539,3 +539,84 @@ Deploy flow: push to `main` (or manual dispatch) → `.github/workflows/deploy.y
 - `downloadBriefForAdType` routes `'AI Podcast'` in its switch, but that value is not in `BASE_AD_TYPES` (customOptionsRegistry) — ad-type strings are matched by exact literal equality (e.g. `'AGC (Actor Generated Content)'`), so renaming an option breaks the export router.
 - Local builds on this machine need Node from `~/local/node`: prefix `PATH="/Users/kiavashmohammadi/local/node/bin:$PATH"` before any npm command. `npm run build` runs `tsc -b` first, so type errors block the build (and thus CI deploys).
 - README.md is untouched Vite boilerplate — do not treat it as project documentation.
+
+---
+
+# 8. Daily Ad Research Agent (`src/research/`, `src/components/adresearch/`, `trendtrack-proxy/`)
+
+Added 2026-12-10, rebuilt the same day as Version 2. Two modules: ModuleId `adresearch` (sidebar "Daily Ad Research Agent", `src/components/modules/DailyAdResearch.tsx`) and ModuleId `reflibrary` (sidebar "Reference Library", `src/components/modules/ReferenceLibrary.tsx`), next to each other in the sidebar; `App.tsx` passes `onOpenLibrary` / `onOpenResearch` as `handleModuleSelect` calls. Spec: `docs/superpowers/specs/2026-12-10-daily-ad-research-agent.md` (its "Version 2" part wins where the earlier sections disagree).
+
+## Overview
+
+The first "skill as a module". The engine is the `concept-breakdown` Claude skill, word for word: the model finds competitor ads with TrendTrack's tools, breaks each one down (market, angle, persona, framework, format, their hypothesis, our Viasox version and its 14-part ad name) and records each ad through the local tool `record_ad_breakdown`. The prompt, the Worker and the tool loop did not change in Version 2; only the staging and the screen did.
+
+Her flow, in order:
+
+1. **Start**: a centred hero ("What should we research today?") with one auto-growing request box over slow line-art gears; one muted line with the connection, credits and model; "Continue sorting: <title> (<n> references)" when an open review exists from before.
+2. **Send**: the request flies to the top as a pill (FLIP, about 450 ms); a gear train turns beside the status lines from `describeActivity` (`researchActivity.ts`: "Finding ads for ...", "Breaking down <brand>: <label>", "Thinking", and so on) and "<n> references so far", with Cancel.
+3. **Results**: the status lines fold into an "Activity" disclosure, the agent's chat text shows as "Notes", then one `ReferenceBlock` per reference (header with brand, label, TrendTrack stats, "Already in your library", Watch; video or image in place; a two-column table; Copy on the ad name).
+4. **Review**: sort each into Not using or Keeping by dragging the header onto the `BucketBar` pinned to the bottom of the window, by the two buttons, or by K / X / arrow keys (W toggles the video). Sorted references stay in the list, greyed, and show as chips in their bucket. "Ask for more or refine" sends in the same conversation and the new references join the same review.
+5. **Confirm**: refused with a count while anything is unsorted; then Keeping is written to the Reference Library and the summary says "<k> saved to the Reference Library. <d> discarded." "New research" with an open review asks first and then discards it. When TrendTrack is not connected, "Show sample references" runs the same review with fictional brands; confirming samples stores nothing.
+
+The Reference Library lists confirmed references newest first, with one search box, filters for brand, product, framework and format, a count, collapsed rows that open to the same `ReferenceBlock`, her own note (saved on blur) and Remove behind an inline confirmation.
+
+```
+browser (module)  ──stream──▶  api.anthropic.com/v1/messages   (the user's Claude key)
+      │  tool calls
+      ▼
+trendtrack-proxy Worker  ──MCP (Bearer API key)──▶  api.trendtrack.io/v1/mcp
+      (holds the TrendTrack key; read-only allowlist)
+```
+
+## Key files
+
+- `src/research/skills/concept-breakdown.md`: byte copy of the skill. **To update the engine, replace this file**; `researchPrompt.ts` strips the YAML frontmatter and passes the rest unchanged. `skills/viasox-background.md` holds the three product facts the model may use.
+- `src/research/researchPrompt.ts`: the four system blocks (module frame, skill, background, output channel; no date or time in any of them) and the `record_ad_breakdown` tool with its parser.
+- `src/api/claudeAgent.ts`: general streaming tool-use loop, direct to the Messages API (no proxy, no SDK). Append-only history, thinking blocks sent back unchanged, all tool results of a turn in one user message, cache breakpoints on the last system block, the last tool and the newest user message. Model `RESEARCH_AGENT_MODEL` (`claude-fable-5-2`), falling back once per conversation to `RESEARCH_AGENT_FALLBACK_MODEL` (`claude-opus-5-5`) on a model-access failure.
+- `src/api/trendtrackProxy.ts`: Worker client (`proxyStatus`, `listTrendTrackTools`, `callTrendTrackTool`, `getTrendTrackUsage`).
+- `src/research/adExtract.ts`: tolerant walk of any TrendTrack result for ad records; key = `collationId ?? id`.
+- `src/research/researchTypes.ts`: `ReviewBucket` (`unsorted | keep | reject`), `Candidate` (a reference found in a run, not yet confirmed), `LibraryEntry`, `ResearchRun` (holds its `candidates`, `review: open | confirmed`, counts), `EngineEvent` (a `candidate` event per recorded ad).
+- `src/research/researchEngine.ts`: one session = one conversation; runs TrendTrack tools through the Worker, runs `record_ad_breakdown` locally (joins the breakdown with an ad seen earlier in the conversation and adds an unsorted `Candidate` to the run; a repeat of the same ad updates the breakdown and keeps its bucket). `saveRun` queues writes per run so they never interleave; `confirmRun` writes Keeping to the library (an existing entry keeps its note and `savedAt`) and then closes the run; it is safe to repeat after a failure. `discardRun` closes it with nothing kept.
+- `src/research/researchSession.ts`: module-level store for `useSyncExternalStore`, so a run keeps going when the strategist leaves the module and the screen re-attaches on return. Actions: `send`, `cancel`, `setBucket`, `confirmReview`, `discardReview`, `resumeOpenRun`, `loadSamples`, `newConversation`. The snapshot carries `candidates`, `review`, `origin` (`live | resumed | sample`), `lastConfirm`, `activity`, `activityLog`. A resumed or sample review has no conversation behind it, so a new message is refused until it is confirmed or discarded.
+- `src/research/researchActivity.ts`: `describeActivity(toolName, input)` and `THINKING`, the status lines.
+- `src/components/modules/DailyAdResearch.tsx` + `src/components/adresearch/*`: the research screen (`StartHero`, `RequestBox`, `RequestPill`, `Gears` + `gearGeometry.ts`, `WorkingPanel`, `ActivityLog`, `ReferenceBlock`, `ReferenceTable`, `MediaBox`, `BucketBar`, `ConfirmSummary`, `StatusLine`; pure helpers in `adResearchFormat.ts`, class strings in `adResearchStyles.ts`).
+- `src/components/modules/ReferenceLibrary.tsx` + `adresearch/LibraryEntryRow.tsx`, `LibraryNote.tsx`, `libraryFilter.ts`: the Reference Library.
+- `trendtrack-proxy/worker.js` + `wrangler.toml`: the Worker.
+
+## Storage
+
+IndexedDB `viasox_ad_research` version 2, opened only by `src/research/researchStore.ts`: store `library` (keyPath `key`, index `savedAt`; the Reference Library) and store `runs` (keyPath `id`, index `updatedAt`; each run's transcript and, while its review is open, its candidates with their buckets, so a reload does not lose a paid run). The upgrade deletes version 1's `cards` store (version 1 never shipped). Nothing is written to `library` before Confirm; confirming empties the run's `candidates` and records `keptCount` / `discardedCount`. `newestOpenRun()` feeds "Continue sorting". It shares no database with the inspiration bank or the comment analyses. Sample references (`sample: true`, fictional brands) are never stored and never sent to the model.
+
+## The access code
+
+`PasswordGate` passes the typed team password up; `App.tsx` keeps it in React state only (never storage) as `accessCode`. The browser sends it to the Worker as `X-Access-Code`; the Worker compares its SHA-256 with `ACCESS_HASH` (the same public hash as `src/utils/hash.ts`) in constant time. Every Worker route except `GET /` also needs an origin from `ALLOWED_ORIGINS`.
+
+## The Worker
+
+Routes: `GET /` (health), `GET /status`, `GET /usage`, `GET /tools` (TrendTrack MCP `tools/list` filtered to an explicit read-only allowlist, sorted, cached 10 minutes), `POST /call`. The allowlist includes the board-reading tools `list_boards`, `get_board` and `list_board_items`, so a request can name one of her saved TrendTrack boards. Write tools and the 4-credit shop, product and email tools are never callable. The proxy also stops paid calls below `MIN_CREDITS_FLOOR` credits (402 `credit_floor`) and rate-limits `POST /call` per address (429 `proxy_rate_limited`); the screen shows the Worker's own message for both. `MOCK = "1"` serves three canned tools with no key.
+
+Set the TrendTrack key (once, by the owner; never commit it):
+
+```bash
+cd trendtrack-proxy
+npx wrangler secret put TRENDTRACK_API_KEY   # paste the workspace key from TrendTrack settings > API
+npx wrangler deploy
+```
+
+## Local testing with the fakes
+
+Nothing below needs a real key. `trendtrack-proxy/.dev.vars` (gitignored) holds fake values and points the Worker at the fake TrendTrack; its local access code is `local-dev-access`.
+
+1. `node scripts/dev/fake-trendtrack-mcp.mjs` (port 8788: MCP + `/v1/me` + `/v1/usage`, six fictional ads, one write tool to prove the allowlist).
+2. `scripts/dev/run-trendtrack-proxy.sh` (runs `npx wrangler dev --port 8787 --local` from `trendtrack-proxy/`).
+3. `node scripts/dev/fake-anthropic.mjs` (port 8789: scripted SSE, one search then three `record_ad_breakdown` calls).
+4. `npm run dev`, then open `/Viasox-marketing-intelligence/dev-adresearch.html?fake=1`. In DEV builds only, `localStorage.viasox_trendtrack_proxy_url` and `localStorage.viasox_claude_base_url` point the clients at the local servers; the dev harness sets them.
+
+The four servers are also in `.claude/launch.json` (`vite-dev`, `fake-trendtrack`, `trendtrack-proxy-dev`, `fake-anthropic`).
+
+## Gotchas
+
+- The real TrendTrack MCP framing (protocol version, sessions, JSON or SSE) and the real `structuredContent` field names are undocumented; the Worker and `adExtract.ts` are tolerant, but both were tested only against the fake. Check the first live run by hand.
+- A Worker 401 always means the access code was refused; a TrendTrack key problem comes back as 502 `trendtrack_key_invalid`.
+- The tool list is fixed when a conversation starts, so the prompt prefix stays cached; a new tool appears on the next "New research".
+- The `record_ad_breakdown` description and the output-channel block in `researchPrompt.ts` still say "card"; they are left word for word on purpose (the prompt did not change in Version 2).

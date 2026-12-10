@@ -162,7 +162,9 @@ export type ModuleId =
   | 'inspiration'
   | 'memory-vault'
   | 'customer-reviews'
-  | 'factory-tour';
+  | 'factory-tour'
+  | 'adresearch'
+  | 'reflibrary';
 
 export interface AppState {
   view: AppView;

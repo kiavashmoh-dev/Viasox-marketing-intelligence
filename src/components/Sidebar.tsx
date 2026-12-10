@@ -108,6 +108,8 @@ const SECTIONS: SidebarSection[] = [
           { id: 'comments', label: 'Ad Comments', icon: '💬' },
           { id: 'memory-vault', label: 'Memory Vault', icon: '🗃️' },
           { id: 'inspiration', label: 'Inspiration', icon: '📚' },
+          { id: 'adresearch', label: 'Daily Ad Research Agent', icon: '🔎' },
+          { id: 'reflibrary', label: 'Reference Library', icon: '📁' },
         ],
       },
     ],
