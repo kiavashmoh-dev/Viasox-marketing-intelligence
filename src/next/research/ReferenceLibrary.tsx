@@ -4,8 +4,9 @@
  * ("Version 2": Reference Library module).
  *
  * Read from IndexedDB through researchStore.listLibrary() when the module
- * opens and again after every change. Newest first, a text search, filters
- * for brand, product, framework and format built from the entries present,
+ * opens and again after every change. Newest first, a text search, an Ad
+ * format filter on the format tags, filters for brand, product, framework
+ * and the described format built from the entries present,
  * and one collapsed row per entry that opens to the full reference block.
  */
 
@@ -15,14 +16,16 @@ import { deleteLibraryEntry, listLibrary } from './researchStore';
 import LibraryEntryRow from './ui/LibraryEntryRow';
 import { errorMessage, plural } from './ui/adResearchFormat';
 import {
+  AD_FORMAT_FILTER_LABEL,
   FILTER_FIELDS,
   NO_FILTERS,
+  adFormatFilterOptions,
   filterEntries,
   filterOptions,
   hasActiveFilters,
   optionLabel,
 } from './ui/libraryFilter';
-import type { LibraryFilterField, LibraryFilters } from './ui/libraryFilter';
+import type { AdFormatFilter, LibraryFilterField, LibraryFilters } from './ui/libraryFilter';
 import { BTN_PRIMARY, BTN_QUIET, ERROR_BOX, FOCUS } from './ui/adResearchStyles';
 
 interface Props {
@@ -60,6 +63,7 @@ export default function ReferenceLibrary({ onBack, onOpenResearch }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<LibraryFilters>(NO_FILTERS);
+  const [adFormat, setAdFormat] = useState<AdFormatFilter>('');
   // Entries show open, as the reference block; she can collapse any of them.
   const [closedKeys, setClosedKeys] = useState<Set<string>>(() => new Set());
 
@@ -97,13 +101,15 @@ export default function ReferenceLibrary({ onBack, onOpenResearch }: Props) {
   }, [reload]);
 
   const all = useMemo(() => entries ?? [], [entries]);
-  const shown = useMemo(() => filterEntries(all, query, filters), [all, query, filters]);
-  const filtering = hasActiveFilters(query, filters);
+  const shown = useMemo(() => filterEntries(all, query, filters, adFormat), [all, query, filters, adFormat]);
+  const filtering = hasActiveFilters(query, filters, adFormat);
+  const adFormatOptions = adFormatFilterOptions(all, adFormat);
 
   const setFilter = (field: LibraryFilterField, value: string) => setFilters((f) => ({ ...f, [field]: value }));
   const clearFilters = () => {
     setQuery('');
     setFilters(NO_FILTERS);
+    setAdFormat('');
   };
   const toggle = (key: string) =>
     setClosedKeys((prev) => {
@@ -188,7 +194,23 @@ export default function ReferenceLibrary({ onBack, onOpenResearch }: Props) {
                   className={`${FIELD_CLASS} w-full pl-9 pr-3`}
                 />
               </div>
-              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                <label className="block min-w-0">
+                  <span className="sr-only">{AD_FORMAT_FILTER_LABEL}</span>
+                  <select
+                    value={adFormat}
+                    onChange={(e) => setAdFormat(e.target.value as AdFormatFilter)}
+                    title={AD_FORMAT_FILTER_LABEL}
+                    className={`${FIELD_CLASS} w-full truncate px-2.5 ${adFormat ? 'border-navy/30 bg-navy/[0.03] text-navy' : ''}`}
+                  >
+                    <option value="">All ad formats</option>
+                    {adFormatOptions.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label} ({o.count})
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 {FILTER_FIELDS.map(({ field, label, all: allLabel }) => {
                   const options = filterOptions(all, field, filters[field]);
                   return (
@@ -196,6 +218,7 @@ export default function ReferenceLibrary({ onBack, onOpenResearch }: Props) {
                       <span className="sr-only">{label}</span>
                       <select
                         value={filters[field]}
+                        title={label}
                         onChange={(e) => setFilter(field, e.target.value)}
                         className={`${FIELD_CLASS} w-full truncate px-2.5 ${filters[field] ? 'border-navy/30 bg-navy/[0.03] text-navy' : ''}`}
                       >
@@ -236,6 +259,7 @@ export default function ReferenceLibrary({ onBack, onOpenResearch }: Props) {
                     onToggle={() => toggle(e.key)}
                     onRemove={() => remove(e.key)}
                     onNoteSaved={() => void reload()}
+                    onFormatSaved={reload}
                   />
                 ))}
               </ul>

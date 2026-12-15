@@ -6,6 +6,9 @@
  * on 8787, scripts/dev/fake-anthropic.mjs on 8789). ?nokey=1 renders it with
  * no Claude key (to see the not-connected start page and the samples).
  * ?m=library renders the Reference Library instead; each opens the other.
+ * ?m=library&seed=1 first writes three fictional sample entries into the
+ * library (two tagged with a format, one not), unless they are there
+ * already; Remove on a row deletes one.
  *
  * Not part of the production build: vite.config.ts has no extra inputs, so
  * Vite builds index.html only.
@@ -16,6 +19,8 @@ import { createRoot } from 'react-dom/client';
 import '../../index.css';
 import DailyAdResearch from '../research/DailyAdResearch';
 import ReferenceLibrary from '../research/ReferenceLibrary';
+import { getLibraryEntry, putLibraryEntry } from '../research/researchStore';
+import { buildSampleLibraryEntries } from '../research/sampleData';
 
 const FAKE_API_KEY = 'sk-ant-local-test';
 const FAKE_ACCESS_CODE = 'local-dev-access';
@@ -43,7 +48,15 @@ if (!import.meta.env.DEV) {
     else next.delete('m');
     window.location.search = next.toString();
   };
-  root.render(
+  const seeded =
+    params.get('m') === 'library' && params.get('seed') === '1'
+      ? Promise.all(
+          buildSampleLibraryEntries(Date.now()).map(async (e) => {
+            if (!(await getLibraryEntry(e.key))) await putLibraryEntry(e);
+          }),
+        ).catch((err: unknown) => console.error('Seeding the sample library entries failed', err))
+      : Promise.resolve();
+  void seeded.then(() => root.render(
     <StrictMode>
       {params.get('m') === 'library' ? (
         <ReferenceLibrary onBack={() => window.location.reload()} onOpenResearch={() => linkTo(null)} />
@@ -56,5 +69,5 @@ if (!import.meta.env.DEV) {
         />
       )}
     </StrictMode>,
-  );
+  ));
 }

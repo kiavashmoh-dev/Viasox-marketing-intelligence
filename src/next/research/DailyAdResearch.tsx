@@ -26,9 +26,13 @@ import {
   resumeOpenRun,
   send,
   setBucket,
+  setCandidateFormat,
   subscribe,
 } from './researchSession';
-import { newestOpenRun } from './researchStore';
+import { getLibraryEntry, newestOpenRun } from './researchStore';
+import type { AdFormatId } from '../core/adFormats';
+import { entryAdFormat, suggestReferenceFormat } from './referenceFormats';
+import FormatTag from './ui/FormatTag';
 import { getTrendTrackUsage, proxyStatus } from '../core/trendtrackProxy';
 import StartHero from './ui/StartHero';
 import StatusLine from './ui/StatusLine';
@@ -46,7 +50,9 @@ import {
   connectionState,
   isCreditFloor,
   prefersReducedMotion,
+  referenceBrand,
   referenceDomId,
+  referenceLabel,
   scrollToReference,
 } from './ui/adResearchFormat';
 import { BTN_QUIET, BTN_SECONDARY, ERROR_BOX, FOCUS } from './ui/adResearchStyles';
@@ -162,6 +168,26 @@ export default function DailyAdResearch({ apiKey, accessCode, onBack, onOpenLibr
   const showHero = !hasRequest && !awaiting && !reviewOpen && !confirmed && !isSample;
   const candidates = snap.candidates;
   const credits = snap.credits ?? usage;
+
+  // The tags of references already in the library, so a kept one shows the
+  // tag it has (Confirm keeps it unless she picks another).
+  const [libraryFormats, setLibraryFormats] = useState<Record<string, AdFormatId | null>>({});
+  const inLibraryKeys = candidates
+    .filter((c) => c.inLibrary)
+    .map((c) => c.key)
+    .join('\n');
+  useEffect(() => {
+    if (!inLibraryKeys) return;
+    let alive = true;
+    Promise.all(inLibraryKeys.split('\n').map((k) => getLibraryEntry(k).then((e) => [k, e ? entryAdFormat(e) : null] as const)))
+      .then((pairs) => {
+        if (alive) setLibraryFormats(Object.fromEntries(pairs));
+      })
+      .catch(() => undefined); // Only a display aid: without it the tag reads "Tag format".
+    return () => {
+      alive = false;
+    };
+  }, [inLibraryKeys]);
 
   const disabledReason = !apiKey
     ? 'No Claude API key is set for this session.'
@@ -447,6 +473,14 @@ export default function DailyAdResearch({ apiKey, accessCode, onBack, onOpenLibr
                         onBucket: (bucket, viaKey) => onBucket(c.key, bucket, viaKey),
                         onDragStart: () => setDragging(true),
                         onDragEnd: () => setDragging(false),
+                        formatTag: (
+                          <FormatTag
+                            value={c.adFormat !== undefined ? c.adFormat : (libraryFormats[c.key] ?? null)}
+                            suggestion={suggestReferenceFormat(c.breakdown)}
+                            onChange={(next) => setCandidateFormat(c.key, next)}
+                            context={`${referenceBrand(c.breakdown, c.ad)}: ${referenceLabel(c.breakdown)}`}
+                          />
+                        ),
                       }}
                     />
                   ))}

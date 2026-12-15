@@ -6,6 +6,10 @@
 
 import { useState } from 'react';
 import type { LibraryEntry } from '../researchTypes';
+import type { AdFormatId } from '../../core/adFormats';
+import { setLibraryAdFormat } from '../researchStore';
+import { entryAdFormat, suggestReferenceFormat } from '../referenceFormats';
+import FormatTag from './FormatTag';
 import ReferenceBlock from './ReferenceBlock';
 import LibraryNote from './LibraryNote';
 import { errorMessage, productLabel, referenceBrand, referenceLabel } from './adResearchFormat';
@@ -18,6 +22,8 @@ interface Props {
   onToggle: () => void;
   onRemove: () => Promise<void>;
   onNoteSaved: () => void;
+  /** Called after the format tag is saved; resolves when the list is read again. */
+  onFormatSaved: () => Promise<void>;
 }
 
 function Chevron({ open }: { open: boolean }) {
@@ -82,7 +88,44 @@ function RemoveControl({ onRemove }: { onRemove: () => Promise<void> }) {
   );
 }
 
-export default function LibraryEntryRow({ entry, open, onToggle, onRemove, onNoteSaved }: Props) {
+/** The row's format tag: saved at once, shown at once, an error under it. */
+function RowFormatTag({ entry, context, onSaved }: { entry: LibraryEntry; context: string; onSaved: () => Promise<void> }) {
+  /** The value just chosen, shown until the list is read again. */
+  const [pending, setPending] = useState<AdFormatId | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+
+  const change = async (next: AdFormatId | null) => {
+    setPending(next);
+    setError(null);
+    try {
+      const saved = await setLibraryAdFormat(entry.key, next);
+      if (!saved) throw new Error('This reference is no longer in the library.');
+      await onSaved();
+    } catch (err) {
+      setError(`The format was not saved. ${errorMessage(err)}`);
+    } finally {
+      setPending(undefined);
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <FormatTag
+        value={pending !== undefined ? pending : entryAdFormat(entry)}
+        suggestion={suggestReferenceFormat(entry.breakdown)}
+        onChange={change}
+        context={context}
+      />
+      {error && (
+        <p role="alert" className="max-w-[16rem] text-right text-[11px] text-red-700">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export default function LibraryEntryRow({ entry, open, onToggle, onRemove, onNoteSaved, onFormatSaved }: Props) {
   const b = entry.breakdown;
   const brand = referenceBrand(b, entry.ad);
   const label = referenceLabel(b);
@@ -98,41 +141,44 @@ export default function LibraryEntryRow({ entry, open, onToggle, onRemove, onNot
           : 'border-cream-border/90 shadow-[0_1px_2px_rgba(30,58,95,0.03)] hover:border-slate-300'
       }`}
     >
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-controls={panelId}
-        aria-label={open ? `Collapse ${brand}: ${label}` : undefined}
-        className={`flex w-full items-center gap-4 rounded-2xl text-left ${open ? 'px-5 py-2.5' : 'px-5 py-3.5'} ${FOCUS}`}
-      >
-        {open ? (
-          <>
-            <span className="min-w-0 flex-1 truncate text-xs text-slate-500">
-              {date ? `Saved ${date}` : 'Saved'}
-            </span>
-            <span className="shrink-0 text-xs font-medium text-slate-500">Collapse</span>
-          </>
-        ) : (
-          <>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-baseline gap-2">
-                <span className="shrink-0 text-[13px] font-semibold text-navy">{brand}</span>
-                <span className="truncate font-display text-[17px] leading-snug text-slate-900">{label}</span>
-              </div>
-              {tags.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {tags.map((t, i) => (
-                    <Tag key={`${i}-${t}`}>{t}</Tag>
-                  ))}
+      <div className="flex items-center gap-2 pr-4">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          aria-controls={panelId}
+          aria-label={open ? `Collapse ${brand}: ${label}` : undefined}
+          className={`flex min-w-0 flex-1 items-center gap-4 rounded-2xl text-left ${open ? 'py-2.5 pl-5 pr-1' : 'py-3.5 pl-5 pr-1'} ${FOCUS}`}
+        >
+          {open ? (
+            <>
+              <span className="min-w-0 flex-1 truncate text-xs text-slate-500">
+                {date ? `Saved ${date}` : 'Saved'}
+              </span>
+              <span className="shrink-0 text-xs font-medium text-slate-500">Collapse</span>
+            </>
+          ) : (
+            <>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline gap-2">
+                  <span className="shrink-0 text-[13px] font-semibold text-navy">{brand}</span>
+                  <span className="truncate font-display text-[17px] leading-snug text-slate-900">{label}</span>
                 </div>
-              )}
-            </div>
-            {date && <span className="hidden shrink-0 text-xs tabular-nums text-slate-500 sm:block">Saved {date}</span>}
-          </>
-        )}
-        <Chevron open={open} />
-      </button>
+                {tags.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {tags.map((t, i) => (
+                      <Tag key={`${i}-${t}`}>{t}</Tag>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {date && <span className="hidden shrink-0 text-xs tabular-nums text-slate-500 sm:block">Saved {date}</span>}
+            </>
+          )}
+          <Chevron open={open} />
+        </button>
+        <RowFormatTag entry={entry} context={`${brand}: ${label}`} onSaved={onFormatSaved} />
+      </div>
 
       {open && (
         <div id={panelId} className="rounded-b-2xl border-t border-cream-border/70 bg-cream/40 p-2 sm:p-3 animate-fade-in motion-reduce:animate-none">

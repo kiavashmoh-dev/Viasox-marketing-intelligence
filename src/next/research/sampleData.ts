@@ -6,7 +6,8 @@
  * to the model.
  */
 
-import type { AdBreakdown, AdStats, Candidate, ResearchAd } from './researchTypes';
+import type { AdFormatId } from '../core/adFormats';
+import type { AdBreakdown, AdStats, Candidate, LibraryEntry, ResearchAd } from './researchTypes';
 
 // Small public files (MDN's CC0 examples) so the player has something to load.
 const SAMPLE_VIDEO_URL = 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4';
@@ -151,5 +152,26 @@ export function buildSampleCandidates(now: number): Candidate[] {
     foundAt: now + i,
     inLibrary: false,
     sample: true,
+  }));
+}
+
+/**
+ * Dev harness only (?m=library&seed=1): the three samples as library
+ * entries, two with a format tag and one without (the second, whose ad name
+ * makes the menu suggest AI animation), so the tag, the suggestion and the
+ * Ad format filter can be tried. Keys start with
+ * "sample_lib_"; Remove in the library deletes them.
+ */
+export function buildSampleLibraryEntries(now: number): LibraryEntry[] {
+  const tags: (AdFormatId | null)[] = ['ugc', null, 'editing'];
+  return buildSampleCandidates(now).map((c, i) => ({
+    key: `sample_lib_${i + 1}`,
+    ad: c.ad,
+    breakdown: c.breakdown,
+    note: i === 0 ? 'Sample entry seeded by the dev harness.' : '',
+    adFormat: tags[i],
+    runId: 'sample',
+    savedAt: now - i * 86_400_000,
+    updatedAt: now,
   }));
 }

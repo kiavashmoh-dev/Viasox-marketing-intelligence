@@ -213,6 +213,8 @@ export async function confirmRun(holder: RunHolder): Promise<ConfirmResult> {
           ad: c.ad ?? existing?.ad ?? null,
           breakdown: c.breakdown,
           note: existing?.note ?? '',
+          // Her tag from the review wins (null clears it); untouched keeps the library's.
+          adFormat: c.adFormat !== undefined ? c.adFormat : (existing?.adFormat ?? null),
           runId: before.id,
           savedAt: existing?.savedAt ?? now,
           updatedAt: now,

@@ -18,6 +18,7 @@
  * transcript).
  */
 
+import type { AdFormatId } from '../core/adFormats';
 import {
   confirmRun,
   discardRun,
@@ -448,6 +449,24 @@ export function setBucket(key: string, bucket: ReviewBucket): void {
   const gen = generation;
   saveRun(holder, { candidates }).catch((err: unknown) => {
     if (gen === generation) set({ error: `Your sorting could not be saved in this browser: ${message(err)}` });
+  });
+  syncRun();
+}
+
+/** Gives a reference in the review an ad format (null clears it). Saved
+ *  in the run at once; Confirm carries it into the library entry. */
+export function setCandidateFormat(key: string, adFormat: AdFormatId | null): void {
+  if (confirming) return;
+  const holder = activeHolder();
+  if (!holder || holder.run.review !== 'open') return;
+  const list = holder.run.candidates;
+  const index = list.findIndex((c) => c.key === key);
+  if (index < 0 || list[index].adFormat === adFormat) return;
+  const candidates = list.slice();
+  candidates[index] = { ...list[index], adFormat };
+  const gen = generation;
+  saveRun(holder, { candidates }).catch((err: unknown) => {
+    if (gen === generation) set({ error: `The format could not be saved in this browser: ${message(err)}` });
   });
   syncRun();
 }

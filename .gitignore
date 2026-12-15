@@ -31,3 +31,9 @@ v2-prompt-snapshot.txt
 # Cloudflare Workers local state and local secrets
 .dev.vars
 .wrangler/
+
+# The engine's local test data: real briefs and review notes copied from the weekly folders.
+# This repository is public, so they stay on the Mac (see local-engine/fixtures/README.md).
+local-engine/fixtures/briefs/SOX-*/
+local-engine/fixtures/reviews/SOX-*
+local-engine/fixtures/docx/

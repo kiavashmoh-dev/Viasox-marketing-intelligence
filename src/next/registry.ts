@@ -13,7 +13,7 @@
 import { createElement } from 'react';
 import type { ComponentType } from 'react';
 
-export type NextModuleId = 'adresearch' | 'reflibrary';
+export type NextModuleId = 'writing' | 'adresearch' | 'reflibrary' | 'review';
 
 /** What the shell hands every new module. */
 export interface NextModuleProps {
@@ -36,6 +36,36 @@ export interface NextModuleEntry {
 export const DEFAULT_NEXT_MODULE: NextModuleId = 'adresearch';
 
 export const NEXT_MODULES: NextModuleEntry[] = [
+  {
+    id: 'writing',
+    label: 'Script Writing',
+    icon: '✍️',
+    load: () =>
+      import('./writing/ScriptWriting').then((m) => {
+        const ScriptWriting = m.default;
+        function ScriptWritingModule({ onOpen }: NextModuleProps) {
+          return createElement(ScriptWriting, {
+            onOpenLibrary: () => onOpen('reflibrary'),
+            // "Send to review" shows only while the Review module is in this list.
+            onOpenReview: NEXT_MODULES.some((e) => e.id === 'review') ? () => onOpen('review') : undefined,
+          });
+        }
+        return { default: ScriptWritingModule };
+      }),
+  },
+  {
+    id: 'review',
+    label: 'Review',
+    icon: '📋',
+    load: () =>
+      import('./review/Review').then((m) => {
+        const Review = m.default;
+        function ReviewModule({ onOpen }: NextModuleProps) {
+          return createElement(Review, { onOpenWriting: () => onOpen('writing') });
+        }
+        return { default: ReviewModule };
+      }),
+  },
   {
     id: 'adresearch',
     label: 'Daily Ad Research Agent',

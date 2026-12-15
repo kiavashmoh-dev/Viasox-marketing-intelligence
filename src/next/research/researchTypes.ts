@@ -6,6 +6,8 @@
  * No enums (erasableSyntaxOnly); string unions only.
  */
 
+import type { AdFormatId } from '../core/adFormats';
+
 /** Where the strategist put a reference during a review. */
 export type ReviewBucket = 'unsorted' | 'keep' | 'reject';
 
@@ -85,6 +87,9 @@ export interface Candidate {
   inLibrary: boolean;
   /** true for built-in sample references (never stored in the library). */
   sample?: boolean;
+  /** The ad format she gave it in the review. Absent: not touched (Confirm
+   *  keeps the library's existing tag); null: cleared; else the new tag. */
+  adFormat?: AdFormatId | null;
 }
 
 /** A row of the Reference Library: a reference confirmed as Keeping. */
@@ -94,6 +99,9 @@ export interface LibraryEntry {
   breakdown: AdBreakdown;
   /** The strategist's own note. */
   note: string;
+  /** The ad format she tagged it with (one preset id). Absent or null:
+   *  not tagged yet. Entries saved before tags existed have no field. */
+  adFormat?: AdFormatId | null;
   /** The run that last confirmed it. */
   runId: string;
   /** When it first entered the library. */

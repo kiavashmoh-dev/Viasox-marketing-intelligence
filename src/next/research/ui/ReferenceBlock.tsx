@@ -32,6 +32,8 @@ export interface ReferenceReview {
   onBucket: (bucket: ReviewBucket, viaKey?: boolean) => void;
   onDragStart?: () => void;
   onDragEnd?: () => void;
+  /** The ad-format tag, shown in the footer once it is in Keeping. */
+  formatTag?: ReactNode;
 }
 
 interface Props {
@@ -129,7 +131,9 @@ export default function ReferenceBlock({ refKey, ad, breakdown, inLibrary, sampl
       tabIndex={0}
       onKeyDown={onKeyDown}
       aria-label={`${brand}: ${label}${sorted ? `, in ${BUCKET_NAMES[sorted]}` : ''}`}
-      className={`group scroll-mt-24 rounded-2xl border bg-white transition-[opacity,box-shadow,border-color] duration-300 ${
+      // relative + focus-within:z-20: the slide-up animation leaves a transform, so each block
+      // is its own stacking context; raise the one whose format menu is open over the next.
+      className={`group relative scroll-mt-24 rounded-2xl focus-within:z-20 border bg-white transition-[opacity,box-shadow,border-color] duration-300 ${
         sorted ? 'border-cream-border/80 shadow-none' : 'border-cream-border shadow-[0_1px_2px_rgba(30,58,95,0.04),0_8px_24px_-16px_rgba(30,58,95,0.18)]'
       } focus:outline-none focus-visible:border-navy/40 focus-visible:ring-2 focus-visible:ring-navy/25 ${animateIn ? 'animate-slide-up motion-reduce:animate-none' : ''}`}
     >
@@ -237,6 +241,7 @@ export default function ReferenceBlock({ refKey, ad, breakdown, inLibrary, sampl
               <button type="button" onClick={() => review.onBucket('unsorted')} className={`${BTN_QUIET} ml-1`}>
                 Move back
               </button>
+              {sorted === 'keep' && review.formatTag && <div className="ml-auto">{review.formatTag}</div>}
             </>
           ) : (
             <>

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/Viasox-marketing-intelligence/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Script Writing (dev harness)</title>
+    <!-- Direction B fonts: Inter (body) + Newsreader (display, used for headings).
+         Preconnect speeds up first paint. Only the weights actually used are
+         loaded to keep network cost minimal. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Dev only: renders the Script Writing module alone. Vite builds
+         index.html only, so this page is not part of the production build. -->
+    <script type="module" src="/src/next/dev/writingHarness.tsx"></script>
+  </body>
+</html>

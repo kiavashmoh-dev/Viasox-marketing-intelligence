@@ -11,6 +11,7 @@
  * when it is not.
  */
 
+import type { AdFormatId } from '../core/adFormats';
 import type { LibraryEntry, ResearchRun } from './researchTypes';
 
 const DB_NAME = 'viasox_ad_research';
@@ -129,12 +130,38 @@ export function deleteLibraryEntry(key: string): Promise<void> {
   return deleteOne(STORE_LIBRARY, key);
 }
 
-export async function setLibraryNote(key: string, note: string): Promise<LibraryEntry | null> {
-  const entry = await getLibraryEntry(key);
-  if (!entry) return null;
-  const next: LibraryEntry = { ...entry, note, updatedAt: Date.now() };
-  await putOne(STORE_LIBRARY, next);
+/** Reads the entry and writes it back with the patch in ONE readwrite
+ *  transaction, so two setters fired together (a note saved on blur and a
+ *  format tag clicked) cannot overwrite each other's change. Every other
+ *  field is kept. null when the key is no longer there. */
+async function patchLibraryEntry(
+  key: string,
+  patch: Partial<Pick<LibraryEntry, 'note' | 'adFormat'>>,
+): Promise<LibraryEntry | null> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_LIBRARY, 'readwrite');
+  const store = tx.objectStore(STORE_LIBRARY);
+  const done = txDone(tx);
+  done.catch(() => undefined); // awaited below; this only keeps an early failure from going unhandled
+  const entry = await reqResult(store.get(key) as IDBRequest<LibraryEntry | undefined>);
+  if (!entry) {
+    await done;
+    return null;
+  }
+  const next: LibraryEntry = { ...entry, ...patch, updatedAt: Date.now() };
+  store.put(next);
+  await done;
   return next;
+}
+
+export function setLibraryNote(key: string, note: string): Promise<LibraryEntry | null> {
+  return patchLibraryEntry(key, { note });
+}
+
+/** Sets or clears (null) an entry's ad format, keeping every other field.
+ *  Returns the saved entry, or null when the key is no longer there. */
+export function setLibraryAdFormat(key: string, adFormat: AdFormatId | null): Promise<LibraryEntry | null> {
+  return patchLibraryEntry(key, { adFormat });
 }
 
 /** Every key the library holds. */

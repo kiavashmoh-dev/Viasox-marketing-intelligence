@@ -4,7 +4,7 @@
 > Complements `CLAUDE.md` (quick orientation) and `docs/HISTORY.md` (development narrative).
 > If code and this document disagree, the code wins — update this file.
 >
-> Since 2026-12-10 `src/` is split into `src/shell/`, `src/next/` and `src/legacy/` (section 9). Sections 1 to 7 describe the old app, now frozen under `src/legacy/`; a path there without `src/` (for example `engine/types.ts`) is relative to `src/legacy/`. Section 8 is the first module of the new area.
+> Since 2026-12-10 `src/` is split into `src/shell/`, `src/next/` and `src/legacy/` (section 9). Sections 1 to 7 describe the old app, now frozen under `src/legacy/`; a path there without `src/` (for example `engine/types.ts`) is relative to `src/legacy/`. Section 8 is the first module of the new area; section 10 is Script Writing and Review.
 
 ## Contents
 
@@ -17,6 +17,7 @@
 7. [Infrastructure: API Clients, Workers, Scripts, Deploy](#7-infrastructure-api-clients-workers-scripts-deploy) — `src/legacy/api/`, `src/legacy/config/`, `src/legacy/utils/`, `proxy/`, `meta-proxy/`, `scripts/`, `.github/`
 8. [Daily Ad Research Agent](#8-daily-ad-research-agent-srcnextresearch-trendtrack-proxy) — `src/next/`, `trendtrack-proxy/`
 9. [The split (2026-12-10)](#9-the-split-2026-12-10) — `src/shell/`, `src/next/`, `src/legacy/`, `scripts/check-boundaries.mjs`
+10. [Script Writing and Review](#10-script-writing-and-review-srcnextwriting-review-editor-engine-local-engine) — `src/next/writing/`, `src/next/review/`, `src/next/editor/`, `src/next/engine/`, `local-engine/`
 
 
 ---
@@ -663,3 +664,21 @@ Both are DEV only (Vite builds `index.html` only, so they never ship) and follow
 - `dev-adresearch.html` → `src/next/dev/adResearchHarness.tsx`: one new module on its own (`?m=library` for the Reference Library).
 
 `?fake=1` on either sets the two DEV overrides (`viasox_trendtrack_proxy_url`, `viasox_claude_base_url`) that point the new modules at the local fakes (section 8); without it they are removed.
+
+---
+
+# 10. Script Writing and Review (src/next/writing, review, editor, engine; local-engine/)
+
+Spec: `docs/superpowers/specs/2026-12-14-writing-and-review-modules.md` (sections 4 to 6 are the contract; where the built helper differs, `local-engine/NOTES.md` says so). Two modules whose engine is the installed Claude skills, run by a helper on her Mac. The browser keeps no brief: the helper's workspace is the truth, and the screens hold only what they show, in module-level stores (a hidden module unmounts).
+
+| Folder | What it is |
+|---|---|
+| `local-engine/` | The helper ("the engine" in the interface): Node, standard library only, on `127.0.0.1:8791`, bearer token, CORS allowlist. Runs batches and reviews through Claude Code headless (or a fake engine that replays fixtures), and every brief change through `py/brief_ops.py`, which uses the skills' own build, check and render scripts. Never imports from `src/`. Start: `start.command`, or `node server.mjs [--fake] [--port N] [--workspace DIR] [--config-dir DIR]`. Notes, shapes as built and test switches: `local-engine/NOTES.md`. |
+| `src/next/engine/` | The browser's only door to the helper: `engineClient.ts` (one typed method per call, events read with fetch and resumed after the last id), `engineTypes.ts`, `engineErrors.ts`, `engineEvents.ts`, the connection store `engineConnection.ts` (address and code in localStorage `vx_engine_url`, `vx_engine_token`; health checks), `EngineGate.tsx` (what to do when the helper is off, has no code or is signed out) and `reviewHandoff.ts` (the brief Script Writing sends to Review, memory only). |
+| `src/next/editor/` | The editor page both modules open (`BriefEditor.tsx`, mode `write` or `review`): the written script beside the table, both rendered from the same rows; edit, rewrite with an instruction, add, delete, undo, download as a Word document. `briefStore.ts` (per brief, one queue of changes), `reviewStore.ts` (per review: suggestions on their rows, Accept, Accept with my note, Dismiss, through the brief's queue). |
+| `src/next/writing/` | Script Writing (registry id `writing`): the week's Asana screenshot → the tasks table (format and reference per task, the week's note) → the batch while the engine writes → the editor per brief, with "Send to review". Store: `writingSession.ts`. |
+| `src/next/review/` | Review (registry id `review`): Start (choose one of the engine's briefs, or upload a Word document; Standard or Deep) → Working (the review's progress lines, read again every 2.5 s while the screen is on; she can leave and return) → the editor in review mode. Takes a brief handed over from Script Writing on mount. Store: `reviewSession.ts`; pure helpers `reviewFormat.ts`. |
+
+The two modules open each other through `onOpen` in `src/next/registry.ts` (Script Writing's "Send to review" hands the brief over, then opens Review; Review's "Open Script Writing" goes back). Neither needs the Claude key.
+
+Dev harnesses (DEV only, no sign-in; `?engine=<address>&token=<code>` uses that helper for the page load without storing it): `dev-engine.html` (the gate), `dev-editor.html` (the editor, with a sample mode that needs no helper), `dev-writing.html` (Script Writing), `dev-review.html` (Review and Script Writing together, switchable, to try the hand-over; `?m=writing` opens Script Writing first). Run the helper with `--fake --port <spare> --workspace <temp> --config-dir <temp>` to try them without Claude Code.

@@ -62,6 +62,9 @@ const NEXT_STORAGE = [
   // localStorage keys (DEV overrides used by the harnesses and local fakes)
   'viasox_claude_base_url', // core/claudeAgent.ts
   'viasox_trendtrack_proxy_url', // core/trendtrackProxy.ts
+  // localStorage keys (the engine on her Mac: its address and its code)
+  'vx_engine_url', // engine/engineConnection.ts
+  'vx_engine_token', // engine/engineConnection.ts
 ];
 
 /** Storage the shell owns. Neither engine may name these, with one exception below. */

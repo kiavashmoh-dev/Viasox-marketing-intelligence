@@ -1,0 +1,836 @@
+"""A brief folder and everything done to it: rows with stable ids, facts, renumbering, label references, the derived
+numbers in the brief's own statements, rebuilding doc.json, check warnings, snapshots and undo.
+
+A brief folder:
+  content.json   the skill's content JSON (only when the brief came from a run); the rows live here
+  doc.json       the three-tab document JSON; for a brief that came from a .docx the rows live in its script table
+  editor.json    row ids, origin, name, format, skill path, pace, week facts, the last warnings, the version counter
+  versions/<n>.json   the three files' exact text before change n (undo writes them back and deletes the snapshot)
+"""
+import datetime
+import json
+import os
+import re
+import shutil
+import tempfile
+
+import skilllib
+
+DRAMA_RX = re.compile(r'^S\d{2} · \d{2}')
+CLIP_RX = re.compile(r'^S(\d{2}) · (\d{2})(.*)$', re.S)
+SCENE_RX = re.compile(r'^SCENE (\d+)(.*)$', re.S)
+BODY_RX = re.compile(r'^BODY(?:\s+(\d+)([A-Za-z]?))?(.*)$', re.S)
+HOOK_RX = re.compile(r'^HOOK(?:\s+(\d+))?(.*)$', re.S)
+FIELDS = ('label', 'shot', 'line', 'overlay')
+STYLE_OF_KIND = {'drama': 'Drama', 'ailifestyle': 'Lifestyle', 'animation': 'Animation', 'editing': 'Editing',
+                 'gif': 'GIF', 'ugc': 'UGC', 'founder': 'Founder'}
+FORMAT_OF_KIND = {'drama': 'ai-drama', 'ailifestyle': 'ai-lifestyle', 'animation': 'ai-animation', 'editing': 'editing',
+                  'gif': 'gif', 'ugc': 'ugc', 'founder': 'founder'}
+KIND_OF_VISUAL = [(r'AI DRAMA', 'drama'), (r'AI LIFESTYLE', 'ailifestyle'), (r'ANIMATION', 'animation'), (r'LIBRARY', 'editing'),
+                  (r'SHOT / ACTION', 'ugc'), (r'ON CAMERA', 'founder'), (r'AI GENERATED / LIBRARY', 'gif')]
+SALES = ["black friday", "cyber monday", "prime day", "anniversary", "holiday sale", "halloween", "we made too much"]
+
+
+class OpError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+# ------------------------------------------------------------------------------------------------ small helpers
+def now():
+    return datetime.datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def mmss(s):
+    s = int(round(s))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def key(label):
+    return label.split(' —')[0].strip()
+
+
+def row_kind(label):
+    l = (label or '').strip()
+    if re.match(r'^HOOK\b', l, re.I): return 'hook'
+    if SCENE_RX.match(l): return 'scene'
+    if DRAMA_RX.match(l): return 'beat'
+    if re.match(r'^BODY\b', l, re.I): return 'body'
+    if l.upper().startswith('OFFER'): return 'offer'
+    if l.upper().startswith('CTA'): return 'cta'
+    return 'other'
+
+
+def dump(obj, indent):
+    return json.dumps(obj, ensure_ascii=False, indent=indent)
+
+
+def write_atomic(path, text):
+    d = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(prefix='.tmp-', dir=d)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def read_text(path):
+    with open(path, encoding='utf-8') as f:
+        return f.read()
+
+
+def first_runtime(text):
+    m = re.search(r'(?<![\d:.])(\d{1,2}):(\d{2})(?!\d)', text or '')
+    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+
+def parse_wpm(*texts):
+    for t in texts:
+        m = re.search(r'(\d{2,3}) (?:sung |spoken )?words a minute|(\d{2,3}) wpm', t or '')
+        if m: return int(m.group(1) or m.group(2))
+    return None
+
+
+def product_code(product):
+    p = (product or '').lower()
+    if 'ankle' in p: return 'ACS'
+    if 'easystretch' in p or 'easy stretch' in p: return 'ES'
+    if 'compression' in p: return 'COMP'
+    return 'GEN'
+
+
+# ------------------------------------------------------------------------------------------------ the brief
+class Brief:
+    def __init__(self, folder):
+        self.folder = os.path.abspath(folder)
+        if not os.path.exists(os.path.join(self.folder, 'editor.json')):
+            raise OpError('not_found', 'No brief was found in that folder.')
+        self.raw = {}
+        for n in ('content.json', 'doc.json', 'editor.json'):
+            p = os.path.join(self.folder, n)
+            self.raw[n] = read_text(p) if os.path.exists(p) else None
+        self.editor = json.loads(self.raw['editor.json'])
+        self.doc = json.loads(self.raw['doc.json'])
+        self.content = json.loads(self.raw['content.json']) if self.raw['content.json'] is not None else None
+        self.bl, self.db = skilllib.load(self.editor['skill'], self.folder)
+        self.extra_warnings = []
+
+    # --- rows
+    @property
+    def from_run(self):
+        return self.content is not None
+
+    def script_block(self):
+        for tab in self.doc['tabs']:
+            for b in tab['blocks']:
+                if b['kind'] == 'scriptTable': return b
+        raise OpError('bad_brief', 'This brief has no script table.')
+
+    @property
+    def rows(self):
+        return self.content['rows'] if self.from_run else self.script_block()['rows']
+
+    @property
+    def ids(self):
+        return self.editor['rowIds']
+
+    def index_of(self, rid):
+        try:
+            return self.ids.index(rid)
+        except ValueError:
+            raise OpError('unknown_row', 'That line is no longer in the brief.')
+
+    def title(self):
+        return self.content['title'] if self.from_run else self.doc['title']
+
+    def product(self):
+        if self.from_run: return self.content.get('product', '')
+        return kv_value(self.doc, 'Product')
+
+    def duration_text(self):
+        if self.from_run: return self.content.get('duration', '')
+        return kv_value(self.doc, 'Duration')
+
+    def is_drama(self):
+        return self.db.is_drama(self.rows)
+
+    # --- facts
+    def model_seconds(self, rows=None):
+        rows = self.rows if rows is None else rows
+        pace = self.editor.get('pace') or {}
+        if self.db.is_drama(rows):
+            t = self.title()
+            self.bl.DRAMA_PACE[t] = tuple(pace.get('drama') or (2.5, 0.6))
+            self.bl.set_pace(t)
+            return sum(self.bl._row_secs(r) for r in rows if DRAMA_RX.match(r['label'])) + self.bl.END_CARD_S
+        wpm = pace.get('wpm') or 170
+        return self.bl.scripted_words(rows) / wpm * 60
+
+    def facts(self):
+        rows = self.rows
+        words = self.bl.scripted_words(rows)
+        exact = self.model_seconds(rows) + (self.editor.get('runtimeOffset') or 0.0)
+        drama = self.db.is_drama(rows)
+        clips = sum(1 for r in rows if DRAMA_RX.match(r['label'])) if drama else sum(1 for r in rows if row_kind(r['label']) != 'scene')
+        f = {'words': words, 'runtime': int(round(exact)), 'runtimeText': mmss(exact), 'clips': clips}
+        if drama:
+            f['spokenClips'] = sum(1 for r in rows if DRAMA_RX.match(r['label']) and r['line'].strip())
+            f['scenes'] = sum(1 for r in rows if row_kind(r['label']) == 'scene')
+        else:
+            wpm = (self.editor.get('pace') or {}).get('wpm') or 170
+            f['voice'] = words / wpm * 60
+        return f
+
+    # --- what the editor shows
+    def view(self):
+        rows = self.rows
+        out_rows = [{'id': i, 'label': r['label'], 'kind': row_kind(r['label']), 'shot': r.get('shot', ''),
+                     'line': r.get('line', ''), 'overlay': r.get('overlay', '')} for i, r in zip(self.ids, rows)]
+        spoken = {id(r) for r in self.db.spoken_rows(rows)}
+        script = [{'rowId': i, 'text': r['line'].strip()} for i, r in zip(self.ids, rows) if id(r) in spoken]
+        f = self.facts()
+        return {'id': self.editor['id'], 'name': self.editor['name'], 'formatId': self.editor['formatId'],
+                'product': self.product(), 'productCode': ((self.editor.get('week') or {}).get('brief') or {}).get('product') or product_code(self.product()),
+                'title': self.title(), 'origin': self.editor.get('origin', {}).get('type'),
+                'rows': out_rows, 'script': script,
+                'facts': {'words': f['words'], 'runtime': f['runtime'], 'runtimeText': f['runtimeText'], 'clips': f['clips']},
+                'warnings': self.editor.get('warnings', []), 'canUndo': bool(list_versions(self.folder)),
+                'version': self.editor.get('version', 0), 'updatedAt': self.editor.get('updatedAt')}
+
+    # --- text fields other than row labels (for label references and statements)
+    def text_slots(self):
+        """[(place, container, key)] for every string that may name a row label, except the row labels themselves."""
+        slots = []
+
+        def walk(x, place, skip_keys=()):
+            if isinstance(x, dict):
+                for k, v in x.items():
+                    if k in skip_keys: continue
+                    if isinstance(v, str): slots.append((place, x, k))
+                    else: walk(v, place, skip_keys)
+            elif isinstance(x, list):
+                for i, v in enumerate(x):
+                    if isinstance(v, str): slots.append((place, x, i))
+                    else: walk(v, place, skip_keys)
+
+        if self.from_run:
+            c = self.content
+            for k, v in c.items():
+                if k in ('title', 'kind', 'product', 'collection', 'rows'): continue
+                place = {'duration': 'the Duration', 'bullets': 'the BEFORE YOU EXPORT notes', 'script_note': 'the script note',
+                         'strategy': 'the Strategy tab', 'spec': 'the spec', 'editor_note': 'the editor note',
+                         'cast': 'the Cast', 'sets': 'the Sets'}.get(k, 'the brief')
+                if isinstance(v, str): slots.append((place, c, k))
+                else: walk(v, place)
+            for r in c['rows']:
+                for k in ('shot', 'line', 'overlay'):
+                    if isinstance(r.get(k), str): slots.append((r['label'], r, k))
+        else:
+            for tab in self.doc['tabs']:
+                for b in tab['blocks']:
+                    kd = b['kind']
+                    if kd in ('title', 'heading', 'readThroughLabel', 'readThrough'): continue
+                    if kd == 'paragraph': slots.append((f"the {tab['title']} tab", b, 'text'))
+                    elif kd == 'bullets': walk(b['items'], 'the BEFORE YOU EXPORT notes')
+                    elif kd == 'kvTable':
+                        for r in b['rows']:
+                            walk(r['value'], 'the ' + r['label'])
+                    elif kd == 'scriptTable':
+                        for r in b['rows']:
+                            for k in ('shot', 'line', 'overlay'): slots.append((r['label'], r, k))
+                    elif kd == 'strategyTable':
+                        for g in b['groups']:
+                            for fx in g['fields']: slots.append(('the Strategy tab', fx, 'direction'))
+        return slots
+
+    def statement_slots(self):
+        """[(place, container, key, primary)] the places that state the word count, runtime or clip count."""
+        out = []
+        if self.from_run:
+            c = self.content
+            if isinstance(c.get('duration'), str): out.append(('the Duration', c, 'duration', True))
+            for i, b in enumerate(c.get('bullets', [])):
+                if isinstance(b, str) and re.match(r'\s*runtime\b', b, re.I): out.append(('the RUNTIME note', c['bullets'], i, True))
+            if isinstance(c.get('script_note'), str): out.append(('the script note', c, 'script_note', False))
+        else:
+            for tab in self.doc['tabs']:
+                for b in tab['blocks']:
+                    if b['kind'] == 'kvTable':
+                        for r in b['rows']:
+                            if r['label'].strip() == 'Duration':
+                                for i in range(len(r['value'])): out.append(('the Duration', r['value'], i, True))
+                    elif b['kind'] == 'bullets':
+                        for i, t in enumerate(b['items']):
+                            if re.match(r'\s*runtime\b', t, re.I): out.append(('the RUNTIME note', b['items'], i, True))
+                    elif b['kind'] == 'paragraph' and tab['title'] == 'Script' and b['text'].strip():
+                        out.append(('the script note', b, 'text', False))
+        return out
+
+    # --- rebuild doc.json from the rows
+    def rebuild(self):
+        if self.from_run:
+            self.doc = self.bl._dialogue_layout(self.bl.build(self.content))
+        else:
+            rows = self.rows
+            for tab in self.doc['tabs']:
+                for b in tab['blocks']:
+                    if b['kind'] == 'readThrough': b['text'] = self.db.readthrough(rows)
+            self.doc = self.bl._dialogue_layout(self.doc)
+
+    # --- check.py
+    def run_check(self):
+        wk = self.editor.get('week') or {}
+        entry = wk.get('brief')
+        if not entry:
+            return [{'rowId': None, 'level': 'judge', 'text': 'The checker was not run: this brief has no week settings.'}]
+        lines, err = skilllib.run_check(self.editor['skill'], self.doc, entry, wk.get('shared') or {})
+        if err:
+            return [{'rowId': None, 'level': 'judge', 'text': err}]
+        out = []
+        for level, text in lines:
+            if wk.get('guessed') and re.search(r"runtime .* (window|reference)|never says '|does not name the sale|title is not an Asana", text):
+                continue
+            out.append({'rowId': self.row_for_message(text), 'level': level, 'text': text})
+        return out
+
+    def row_for_message(self, msg):
+        best = None
+        for rid, r in zip(self.ids, self.rows):
+            lab = r['label'].strip()
+            if not lab: continue
+            cands = [lab, key(lab)]
+            for c in cands:
+                m = re.search(r'(?<![A-Za-z0-9])' + re.escape(c) + r'(?![0-9A-Za-z])', msg)
+                if m:
+                    score = (m.start(), -len(c))
+                    if best is None or score < best[0]: best = (score, rid)
+                    break
+        return best[1] if best else None
+
+    # --- saving
+    def save(self, snapshot=True):
+        texts = {'doc.json': dump(self.doc, 2), 'editor.json': None}
+        if self.from_run: texts['content.json'] = dump(self.content, 1)
+        if snapshot:
+            vdir = os.path.join(self.folder, 'versions')
+            os.makedirs(vdir, exist_ok=True)
+            n = (max(list_versions(self.folder)) if list_versions(self.folder) else 0) + 1
+            write_atomic(os.path.join(vdir, f'{n}.json'), json.dumps({'files': self.raw, 'at': now()}, ensure_ascii=False))
+        self.editor['version'] = int(self.editor.get('version', 0)) + 1
+        self.editor['updatedAt'] = now()
+        texts['editor.json'] = dump(self.editor, 1)
+        for n in ('content.json', 'doc.json', 'editor.json'):
+            if texts.get(n) is not None: write_atomic(os.path.join(self.folder, n), texts[n])
+
+
+def list_versions(folder):
+    vdir = os.path.join(folder, 'versions')
+    if not os.path.isdir(vdir): return []
+    return sorted(int(f[:-5]) for f in os.listdir(vdir) if re.fullmatch(r'\d+\.json', f))
+
+
+def kv_value(doc, label):
+    for tab in doc['tabs']:
+        for b in tab['blocks']:
+            if b['kind'] == 'kvTable':
+                for r in b['rows']:
+                    if r['label'].strip() == label: return ' '.join(r['value'])
+    return ''
+
+
+# ------------------------------------------------------------------------------------------------ renumbering
+def _num(rx, label):
+    m = rx.match(label)
+    return m
+
+
+def label_for_insert(rows, i, hint):
+    """The label of a new row at index i (already in rows), before renumbering."""
+    prev = rows[i - 1] if i > 0 else None
+    if hint and hint.strip(): return hint.strip()
+    pk = row_kind(prev['label']) if prev else 'other'
+    drama = any(DRAMA_RX.match(r['label']) for r in rows)
+    if pk in ('beat', 'scene') or (drama and pk not in ('hook', 'body')): return 'S00 · 00'
+    if pk == 'hook': return key(prev['label'])
+    return 'BODY'
+
+
+def renumber_after_insert(rows, i):
+    """Gives the new row at i its number and shifts the rows after it. -> {row index: old label} of relabelled rows."""
+    changed = {}
+
+    def setl(j, new):
+        if rows[j]['label'] != new:
+            changed.setdefault(j, rows[j]['label']); rows[j]['label'] = new
+
+    lab = rows[i]['label']
+    k = row_kind(lab)
+    if k == 'beat' or re.match(r'^S\s*$|^S\d*\s*·?\s*\d*$', lab.strip()):
+        m = CLIP_RX.match(lab)
+        rest = m.group(3) if m else ''
+        sn, nn = None, 0
+        for j in range(i - 1, -1, -1):
+            lj = rows[j]['label']
+            mc = CLIP_RX.match(lj)
+            if mc and sn is None:
+                sn = int(mc.group(1)); nn = int(mc.group(2))
+            ms = SCENE_RX.match(lj)
+            if ms:
+                if sn is None: sn = int(ms.group(1))
+                break
+        if sn is None: sn = 1
+        new_nn = nn + 1
+        setl(i, f"S{sn:02d} · {new_nn:02d}{rest}")
+        for j in range(i + 1, len(rows)):
+            lj = rows[j]['label']
+            if SCENE_RX.match(lj): break
+            mc = CLIP_RX.match(lj)
+            if mc and int(mc.group(1)) == sn and int(mc.group(2)) >= new_nn:
+                setl(j, f"S{sn:02d} · {int(mc.group(2)) + 1:02d}{mc.group(3)}")
+        return changed
+    if k == 'scene':
+        m = SCENE_RX.match(lab)
+        rest = m.group(2) if m else lab[len('SCENE'):]
+        pn = 0
+        for j in range(i - 1, -1, -1):
+            ms = SCENE_RX.match(rows[j]['label'])
+            if ms: pn = int(ms.group(1)); break
+        n = pn + 1
+        setl(i, f"SCENE {n}{rest}")
+        cur, nn = n, 0
+        for j in range(i + 1, len(rows)):
+            lj = rows[j]['label']
+            ms = SCENE_RX.match(lj)
+            if ms:
+                cur = int(ms.group(1)) + 1
+                setl(j, f"SCENE {cur}{ms.group(2)}"); nn = None
+                continue
+            mc = CLIP_RX.match(lj)
+            if mc:
+                if nn is not None:   # the clips that now sit in the new scene: numbered from 01
+                    nn += 1; setl(j, f"S{cur:02d} · {nn:02d}{mc.group(3)}")
+                else:
+                    setl(j, f"S{cur:02d} · {mc.group(2)}{mc.group(3)}")
+        return changed
+    if k == 'body':
+        m = BODY_RX.match(lab)
+        rest = m.group(3) if m else ''
+        if m and m.group(1):   # a hint that names its number: keep it, shift nothing
+            return changed
+        pb = None
+        for j in range(i - 1, -1, -1):
+            mb = BODY_RX.match(rows[j]['label'])
+            if mb and mb.group(1): pb = int(mb.group(1)); break
+        if pb is None:
+            nxt = next((int(BODY_RX.match(rows[j]['label']).group(1)) for j in range(i + 1, len(rows))
+                        if BODY_RX.match(rows[j]['label']) and BODY_RX.match(rows[j]['label']).group(1)), None)
+            n = nxt if nxt is not None else 1
+        else:
+            n = pb + 1
+        setl(i, f"BODY {n}{rest}")
+        for j in range(i + 1, len(rows)):
+            mb = BODY_RX.match(rows[j]['label'])
+            if mb and mb.group(1) and int(mb.group(1)) >= n:
+                setl(j, f"BODY {int(mb.group(1)) + 1}{mb.group(2)}{mb.group(3)}")
+        return changed
+    if k == 'hook':
+        m = HOOK_RX.match(lab)
+        if m and not m.group(1):
+            pn = 1
+            for j in range(i - 1, -1, -1):
+                mh = HOOK_RX.match(rows[j]['label'])
+                if mh and mh.group(1): pn = int(mh.group(1)); break
+            setl(i, f"HOOK {pn}{m.group(2)}")
+    return changed
+
+
+def renumber_after_delete(rows, i, removed):
+    """rows no longer hold the removed row, which sat at index i. -> {row index: old label}."""
+    changed = {}
+
+    def setl(j, new):
+        if rows[j]['label'] != new:
+            changed.setdefault(j, rows[j]['label']); rows[j]['label'] = new
+
+    lab = removed['label']
+    k = row_kind(lab)
+    if k == 'beat':
+        m = CLIP_RX.match(lab); sn, nn = int(m.group(1)), int(m.group(2))
+        for j in range(i, len(rows)):
+            lj = rows[j]['label']
+            if SCENE_RX.match(lj): break
+            mc = CLIP_RX.match(lj)
+            if mc and int(mc.group(1)) == sn and int(mc.group(2)) > nn:
+                setl(j, f"S{sn:02d} · {int(mc.group(2)) - 1:02d}{mc.group(3)}")
+    elif k == 'scene':
+        pn, last = None, 0
+        for j in range(i - 1, -1, -1):
+            lj = rows[j]['label']
+            mc = CLIP_RX.match(lj)
+            if mc and pn is None and last == 0: last = int(mc.group(2))
+            ms = SCENE_RX.match(lj)
+            if ms: pn = int(ms.group(1)); break
+        cur, nn = pn, last
+        for j in range(i, len(rows)):
+            lj = rows[j]['label']
+            ms = SCENE_RX.match(lj)
+            if ms:
+                cur = int(ms.group(1)) - 1; nn = None
+                setl(j, f"SCENE {cur}{ms.group(2)}")
+                continue
+            mc = CLIP_RX.match(lj)
+            if mc and cur is not None:
+                if nn is not None:   # the clips of the removed scene join the scene before it
+                    nn += 1; setl(j, f"S{cur:02d} · {nn:02d}{mc.group(3)}")
+                else:
+                    setl(j, f"S{cur:02d} · {mc.group(2)}{mc.group(3)}")
+    elif k == 'body':
+        m = BODY_RX.match(lab)
+        if m and m.group(1):
+            n = int(m.group(1))
+            if not any((BODY_RX.match(r['label']) and BODY_RX.match(r['label']).group(1) and int(BODY_RX.match(r['label']).group(1)) == n) for r in rows):
+                for j in range(i, len(rows)):
+                    mb = BODY_RX.match(rows[j]['label'])
+                    if mb and mb.group(1) and int(mb.group(1)) > n:
+                        setl(j, f"BODY {int(mb.group(1)) - 1}{mb.group(2)}{mb.group(3)}")
+    elif k == 'hook':
+        m = HOOK_RX.match(lab)
+        if m and m.group(1):
+            n = int(m.group(1))
+            if not any((HOOK_RX.match(r['label']) and HOOK_RX.match(r['label']).group(1) == str(n)) for r in rows):
+                for j in range(len(rows)):
+                    mh = HOOK_RX.match(rows[j]['label'])
+                    if mh and mh.group(1) and int(mh.group(1)) > n:
+                        setl(j, f"HOOK {int(mh.group(1)) - 1}{mh.group(2)}")
+    return changed
+
+
+# ------------------------------------------------------------------------------------------------ references
+def _ref_rx(keys):
+    alts = '|'.join(re.escape(k) for k in sorted(keys, key=len, reverse=True))
+    return re.compile(r'(?<![A-Za-z0-9])(' + alts + r')(?![0-9A-Za-z])')
+
+
+def rewrite_references(brief, mapping):
+    """Replaces every exact mention of an old label key with its new key, all at once. -> [row ids whose cells changed]"""
+    if not mapping: return []
+    rx = _ref_rx(mapping.keys())
+    touched = []
+    row_ids = {id(r): rid for rid, r in zip(brief.ids, brief.rows)}
+    for place, cont, k in brief.text_slots():
+        t = cont[k]
+        if not t: continue
+        new = rx.sub(lambda m: mapping[m.group(1)], t)
+        if new != t:
+            cont[k] = new
+            if id(cont) in row_ids: touched.append(row_ids[id(cont)])
+    return touched
+
+
+def find_mentions(brief, keys):
+    """[(place, key)] for each text that names one of keys."""
+    if not keys: return []
+    rx = _ref_rx(keys)
+    out = []
+    for place, cont, k in brief.text_slots():
+        for m in rx.finditer(cont[k] or ''):
+            out.append((place, m.group(1)))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ statements
+def update_statements(brief, old, new, hook_edits=()):
+    """Brings the brief's own statements of the word count, runtime and clip count up to date where they can be matched
+    safely. -> warnings [{rowId, text}] for the statements that could not be."""
+    warns = []
+    changed = {k for k in ('words', 'runtimeText', 'clips', 'spokenClips', 'scenes') if old.get(k) != new.get(k)}
+    if not changed and not hook_edits: return warns
+
+    def sub_num(t, n_old, n_new, follow):
+        rx = re.compile(r'(?<![\d.,:])' + str(n_old) + r'(?=' + follow + r')')
+        return rx.subn(str(n_new), t)
+
+    def sub_runtime(t):
+        rx = re.compile(r'(?<![\d:.])' + re.escape(old['runtimeText']) + r'(?![\d])')
+        hits = 0
+
+        def f(m):
+            nonlocal hits
+            before = t[max(0, m.start() - 24):m.start()].lower()
+            if re.search(r'reference|window|first|\bat\b|from|to $', before): return m.group(0)
+            hits += 1
+            return new['runtimeText']
+        return rx.sub(f, t), hits
+
+    for place, cont, k, primary in brief.statement_slots():
+        t0 = t = cont[k]
+        hit = set()
+        if 'words' in changed:
+            t, n = sub_num(t, old['words'], new['words'], r'\s+(?:spoken |sung |scripted )?words\b')
+            if n: hit.add('words')
+            if 'voice' in old:
+                def fv(m):
+                    return mmss(first_runtime(m.group(1)) + (new['voice'] - old['voice']))
+                t, n2 = re.subn(r'(?<![\d:.])(\d{1,2}:\d{2})(?= of voice)', lambda m: fv(m), t)
+                if n2: hit.add('voice')
+        if 'runtimeText' in changed:
+            t, n = sub_runtime(t)
+            if n: hit.add('runtimeText')
+        if 'clips' in changed:
+            t, n = sub_num(t, old['clips'], new['clips'], r' clips\b')
+            if n: hit.add('clips')
+        if 'spokenClips' in changed:
+            t, n = sub_num(t, old['spokenClips'], new['spokenClips'], r' spoken clips\b')
+            if n: hit.add('spokenClips')
+        if 'scenes' in changed:
+            t, n = sub_num(t, old['scenes'], new['scenes'], r' scenes\b')
+            if n: hit.add('scenes')
+        if t != t0: cont[k] = t
+        if not primary: continue
+        if 'words' in changed and 'words' not in hit and re.search(r'\d+\s+(?:spoken |sung |scripted )?words\b', t0):
+            warns.append({'rowId': None, 'level': 'judge', 'text': f"{place} states a word count that could not be matched; it is now out of date (the script has {new['words']} spoken words)."})
+        if 'runtimeText' in changed and 'runtimeText' not in hit and re.search(r'\d:\d\d', t0):
+            warns.append({'rowId': None, 'level': 'judge', 'text': f"{place} states a runtime that could not be matched; it is now out of date (about {new['runtimeText']})."})
+        if 'clips' in changed and 'clips' not in hit and re.search(r'\d+ clips\b', t0):
+            warns.append({'rowId': None, 'level': 'judge', 'text': f"{place} states a clip count that could not be matched; it is now out of date ({new['clips']} clips)."})
+        mentions_hooks = re.search(r'\bhook [2-9]\b', t0, re.I)
+        if mentions_hooks and ('words' in changed or hook_edits):
+            warns.append({'rowId': None, 'level': 'judge', 'text': f"{place} gives figures for the other hooks' exports; those were not brought up to date."})
+    return warns
+
+
+# ------------------------------------------------------------------------------------------------ operations
+def apply_ops(brief, ops):
+    """Applies edit / insert / delete ops in order. -> (changed ids, removed ids, warnings)"""
+    changed, removed, warns, hook_edits = [], [], [], []
+    rows, ids = brief.rows, brief.ids
+    for op in ops:
+        kind = op.get('op')
+        if kind == 'edit':
+            i = brief.index_of(op.get('rowId'))
+            fld = op.get('field')
+            if fld not in FIELDS: raise OpError('bad_op', 'A line can change its label, picture, spoken line or on-screen text only.')
+            val = op.get('value')
+            if not isinstance(val, str): raise OpError('bad_op', 'The new text is missing.')
+            if rows[i].get(fld, '') != val:
+                rows[i][fld] = val
+                if fld == 'line' and row_kind(rows[i]['label']) == 'hook' and key(rows[i]['label']) != 'HOOK 1': hook_edits.append(ids[i])
+            changed.append(ids[i])
+        elif kind == 'insert':
+            after = op.get('afterRowId')
+            i = 0 if after in (None, '') else brief.index_of(after) + 1
+            spec = op.get('row') or {}
+            new = {'label': '', 'shot': spec.get('shot') or '', 'line': spec.get('line') or '', 'overlay': spec.get('overlay') or ''}
+            rows.insert(i, new)
+            rid = f"r{brief.editor['nextId']}"; brief.editor['nextId'] += 1
+            ids.insert(i, rid)
+            new['label'] = label_for_insert(rows, i, spec.get('labelHint'))
+            relab = renumber_after_insert(rows, i)
+            mapping = _mapping(rows, relab, skip={i})
+            changed.append(rid)
+            changed.extend(ids[j] for j in relab if j != i)
+            changed.extend(rewrite_references(brief, mapping))
+        elif kind == 'delete':
+            i = brief.index_of(op.get('rowId'))
+            if len(rows) <= 1: raise OpError('bad_op', 'The last line of a script cannot be removed.')
+            gone = rows.pop(i); gid = ids.pop(i)
+            gkey = key(gone['label'])
+            shared = any(key(r['label']) == gkey for r in rows)   # e.g. one row of a four-row HOOK 1
+            relab = renumber_after_delete(rows, i, gone)
+            mapping = _mapping(rows, relab)
+            # mentions of the removed row's label, found before the other labels move into its place
+            mentions = [] if shared or not gkey else find_mentions(brief, [gkey])
+            removed.append(gid)
+            changed.extend(ids[j] for j in relab)
+            changed.extend(rewrite_references(brief, mapping))
+            for place, k in mentions:
+                warns.append({'rowId': None, 'level': 'judge', 'text': f"{k} was removed but is still named in {place}; that mention may now point at the wrong line."})
+        else:
+            raise OpError('bad_op', f"Unknown change '{kind}'.")
+    seen, out = set(), []
+    for c in changed:
+        if c not in seen and c in ids: seen.add(c); out.append(c)
+    return out, removed, warns, hook_edits
+
+
+def _mapping(rows, relab, skip=()):
+    m, bad = {}, set()
+    for j, old in relab.items():
+        if j in skip: continue
+        ok, nk = key(old), key(rows[j]['label'])
+        if ok == nk: continue
+        if ok in m and m[ok] != nk: bad.add(ok)
+        m[ok] = nk
+    for b in bad: m.pop(b, None)
+    return m
+
+
+def full_apply(brief, ops):
+    old = brief.facts()
+    changed, removed, warns, hook_edits = apply_ops(brief, ops)
+    new = brief.facts()
+    warns += update_statements(brief, old, new, hook_edits)
+    brief.rebuild()
+    checks = brief.run_check()
+    brief.editor['warnings'] = warns + checks
+    brief.save(snapshot=True)
+    return changed, removed
+
+
+def undo(folder):
+    vs = list_versions(folder)
+    if not vs: raise OpError('nothing_to_undo', 'There is nothing to undo.')
+    p = os.path.join(folder, 'versions', f'{vs[-1]}.json')
+    snap = json.loads(read_text(p))['files']
+    for n in ('content.json', 'doc.json', 'editor.json'):
+        if snap.get(n) is not None: write_atomic(os.path.join(folder, n), snap[n])
+        elif os.path.exists(os.path.join(folder, n)) and n == 'content.json': os.remove(os.path.join(folder, n))
+    os.remove(p)
+
+
+# ------------------------------------------------------------------------------------------------ making a brief folder
+def _stage(out):
+    out = os.path.abspath(out)
+    if os.path.exists(out) and os.listdir(out):
+        raise OpError('exists', 'A brief already exists in that folder.')
+    parent = os.path.dirname(out)
+    os.makedirs(parent, exist_ok=True)
+    return out, tempfile.mkdtemp(prefix='.import-', dir=parent)
+
+
+def _finish(stage, out):
+    if os.path.exists(out): os.rmdir(out)
+    os.replace(stage, out)
+
+
+def _first_check(folder):
+    b = Brief(folder)
+    b.editor['warnings'] = b.run_check()
+    write_atomic(os.path.join(folder, 'editor.json'), dump(b.editor, 1))
+    return b
+
+
+def guess_week(doc, rows, kind, runtime, db):
+    """Week settings for a brief that came from a .docx (the run's week.json is not there): enough for check.py to run;
+    the runtime window and the sale's name are guessed, and the lines that depend on them are dropped."""
+    prod = product_code(kv_value(doc, 'Product'))
+    if prod == 'GEN': prod = 'COMP'
+    style = STYLE_OF_KIND.get(kind, 'Other')
+    text = ' '.join(r['line'] + ' ' + r['overlay'] for r in rows).lower() + ' ' + kv_value(doc, 'Format').lower()
+    promo = any(key(r['label']) == 'OFFER' for r in rows) or bool(re.search(r'\bpromo\b|buy (two|2|one|1),? get', text))
+    e = {'product': prod, 'style': style, 'medium': '', 'angle': '', 'campaign': 'Evergreen', 'ref_s': max(int(runtime), 1)}
+    shared = {}
+    if promo:
+        counts = {s: text.count(s) for s in SALES}
+        name = max(counts, key=counts.get) if any(counts.values()) else ''
+        e.update(campaign=name.title() or 'Sale', window=[0, 100000], target=max(int(runtime), 1))
+        shared['sale'] = {'name': name.title() or 'the sale', 'name_rx': re.escape(name) if name else '(?!)',
+                          'hook_rx': re.escape(name) if name else '(?!)', 'season_neutral': False}
+    if style == 'Drama':
+        dialogue = ' '.join(r['line'] for r in rows if DRAMA_RX.match(r['label']))
+        e.update(brand_spoken=max(1, len(re.findall(r'\bViasox\b', dialogue, re.I))), condition=None)
+    return e, shared
+
+
+def import_run(content_path, doc_path, week_path, name, format_id, out):
+    content_text = read_text(content_path)
+    doc_text = read_text(doc_path)
+    content = json.loads(content_text)
+    doc = json.loads(doc_text)
+    week = json.loads(read_text(week_path)) if week_path else {}
+    title = content['title']
+    skill = skilllib.skill_for_format(format_id)
+    out, stage = _stage(out)
+    try:
+        bl, db = skilllib.load(skill, stage)
+        entry = (week.get('briefs') or {}).get(title)
+        shared = {k: v for k, v in week.items() if k not in ('briefs', '_note')}
+        drama = db.is_drama(content['rows'])
+        pace = {}
+        if drama:
+            pace['drama'] = list((entry or {}).get('drama_pace') or (2.5, 0.6))
+        else:
+            pace['wpm'] = parse_wpm(content.get('duration', ''), ' '.join(content.get('spec', []) if isinstance(content.get('spec'), list) else []), ' '.join(content.get('bullets', []))) or 170
+        editor = {'schema': 1, 'id': os.path.basename(out), 'name': name, 'formatId': format_id, 'skill': skill,
+                  'origin': {'type': 'run', 'content': os.path.abspath(content_path), 'doc': os.path.abspath(doc_path),
+                             'week': os.path.abspath(week_path) if week_path else None},
+                  'title': title, 'kind': content.get('kind', 'editing'),
+                  'rowIds': [f"r{i + 1}" for i in range(len(content['rows']))], 'nextId': len(content['rows']) + 1,
+                  'pace': pace, 'runtimeOffset': 0.0,
+                  'week': {'brief': entry, 'shared': shared, 'guessed': False} if entry else None,
+                  'warnings': [], 'version': 0, 'createdAt': now(), 'updatedAt': now()}
+        rebuilt = bl._dialogue_layout(bl.build(content))
+        with open(os.path.join(stage, 'content.json'), 'w', encoding='utf-8') as f: f.write(content_text)
+        with open(os.path.join(stage, 'doc.json'), 'w', encoding='utf-8') as f: f.write(doc_text)
+        with open(os.path.join(stage, 'editor.json'), 'w', encoding='utf-8') as f: f.write(dump(editor, 1))
+        b = Brief(stage)
+        stated = first_runtime(content.get('duration', ''))
+        if stated is not None: b.editor['runtimeOffset'] = stated - b.model_seconds()
+        if not entry:
+            e, sh = guess_week(doc, content['rows'], content.get('kind', ''), stated or b.model_seconds(), db)
+            b.editor['week'] = {'brief': e, 'shared': dict(shared, **sh), 'guessed': True}
+        w = b.run_check()
+        if rebuilt != doc:
+            w.insert(0, {'rowId': None, 'level': 'judge', 'text': "The run's document differs from what its content builds; the first change will rebuild it from the content."})
+        b.editor['warnings'] = w
+        write_atomic(os.path.join(stage, 'editor.json'), dump(b.editor, 1))
+        _finish(stage, out)
+    except Exception:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    return out
+
+
+def import_docx(docx_path, name, out, format_id=None):
+    import docx_read
+    try:
+        doc = docx_read.read_document(docx_path)
+    except docx_read.DocxError as e:
+        raise OpError('bad_docx', str(e))
+    sb = None
+    for tab in doc['tabs']:
+        for b in tab['blocks']:
+            if b['kind'] == 'scriptTable' and sb is None: sb = b
+    if sb is None: raise OpError('bad_docx', 'No script table with four columns was found in this document.')
+    if not doc['title']: doc['title'] = name
+    rows = sb['rows']
+    is_dr = any(DRAMA_RX.match(r['label']) for r in rows)
+    kind = 'drama' if is_dr else next((k for rx, k in KIND_OF_VISUAL if re.search(rx, sb['header'][1], re.I)), 'editing')
+    if not format_id:
+        format_id = FORMAT_OF_KIND.get(kind, 'editing')
+        if kind == 'animation' and re.search(r'SUNG|LYRIC', ' '.join(sb['header']), re.I): format_id = 'ai-song'
+    skill = skilllib.skill_for_format(format_id)
+    out, stage = _stage(out)
+    try:
+        bl, db = skilllib.load(skill, stage)
+        dur = kv_value(doc, 'Duration')
+        pace = {}
+        if is_dr:
+            m = re.search(r'at (\d(?:\.\d+)?) a second', dur)
+            pace['drama'] = [float(m.group(1)), 0.0] if m else [2.5, 0.6]
+        else:
+            spec = ' '.join(' '.join(r['value']) for tb in doc['tabs'] for b in tb['blocks'] if b['kind'] == 'kvTable' for r in b['rows'])
+            pace['wpm'] = parse_wpm(dur, spec) or 170
+        editor = {'schema': 1, 'id': os.path.basename(out), 'name': name, 'formatId': format_id, 'skill': skill,
+                  'origin': {'type': 'docx', 'docx': os.path.abspath(docx_path)}, 'title': doc['title'], 'kind': kind,
+                  'rowIds': [f"r{i + 1}" for i in range(len(rows))], 'nextId': len(rows) + 1,
+                  'pace': pace, 'runtimeOffset': 0.0, 'week': None, 'warnings': [], 'version': 0,
+                  'createdAt': now(), 'updatedAt': now()}
+        with open(os.path.join(stage, 'doc.json'), 'w', encoding='utf-8') as f: f.write(dump(doc, 2))
+        with open(os.path.join(stage, 'editor.json'), 'w', encoding='utf-8') as f: f.write(dump(editor, 1))
+        b = Brief(stage)
+        stated = first_runtime(dur)
+        if stated is not None: b.editor['runtimeOffset'] = stated - b.model_seconds()
+        e, sh = guess_week(doc, rows, kind, stated or b.model_seconds(), db)
+        b.editor['week'] = {'brief': e, 'shared': sh, 'guessed': True}
+        w = b.run_check()
+        rt = next((x['text'] for tb in doc['tabs'] for x in tb['blocks'] if x['kind'] == 'readThrough'), None)
+        if rt is None:
+            w.insert(0, {'rowId': None, 'level': 'judge', 'text': 'No written-out script was found in the document; it will be written from the rows on the first change.'})
+        b.editor['warnings'] = w
+        write_atomic(os.path.join(stage, 'editor.json'), dump(b.editor, 1))
+        _finish(stage, out)
+    except Exception:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    return out

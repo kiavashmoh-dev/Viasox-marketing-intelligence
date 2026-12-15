@@ -1,0 +1,159 @@
+{
+  "_note": "Defaults. Override any key in ~/.viasox-engine/config.json (made on first start, mode 600, holds the token). A leading ~ means the home folder.",
+  "host": "127.0.0.1",
+  "port": 8791,
+  "workspace": "~/Desktop/VIASOX/App Workspace",
+  "projectDir": "~/Desktop/VIASOX",
+  "allowedOrigins": [
+    "https://kiavashmoh-dev.github.io",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173"
+  ],
+  "skillsDir": "~/.claude/skills",
+  "skills": {
+    "drama": "ai-drama-scripts",
+    "writing": "weekly-scripts",
+    "review": "comprehensive-review"
+  },
+  "node": "~/local/node/bin/node",
+  "python3": "/usr/bin/python3",
+  "claude": "",
+  "claudeSearch": [
+    "~/.local/bin/claude",
+    "~/.claude/local/claude",
+    "/opt/homebrew/bin/claude",
+    "/usr/local/bin/claude"
+  ],
+  "childPath": [
+    "~/local/node/bin",
+    "/opt/homebrew/bin",
+    "~/.local/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin"
+  ],
+  "engine": "claude",
+  "model": "",
+  "permissionMode": "acceptEdits",
+  "permissionModes": {
+    "batch": "auto",
+    "review": "auto",
+    "regen": "dontAsk",
+    "intake": "dontAsk"
+  },
+  "tools": {
+    "batch": [
+      "Read",
+      "Write",
+      "Edit",
+      "Glob",
+      "Grep",
+      "Skill",
+      "Agent",
+      "Workflow",
+      "Task",
+      "TodoWrite",
+      "Bash(python3 *)",
+      "Bash(/usr/bin/python3 *)",
+      "Bash(node *)",
+      "Bash(zsh *)",
+      "Bash(/bin/zsh *)",
+      "Bash(ffmpeg *)",
+      "Bash(ffprobe *)",
+      "Bash(mkdir *)",
+      "Bash(cp *)",
+      "Bash(mv *)",
+      "Bash(ls *)",
+      "Bash(cat *)",
+      "Bash(wc *)",
+      "Bash(head *)",
+      "Bash(tail *)",
+      "Bash(grep *)",
+      "Bash(uv *)",
+      "Bash(sh *)",
+      "Bash(PYTHONPATH=*)",
+      "Bash(PATH=*)",
+      "Bash(cd *)",
+      "Bash(unzip *)",
+      "Bash(file *)",
+      "Bash(find *)",
+      "Bash(sed *)",
+      "Bash(awk *)",
+      "Bash(diff *)",
+      "Bash(sort *)",
+      "Bash(du *)",
+      "Bash(date *)",
+      "Bash(base64 *)"
+    ],
+    "review": [
+      "Read",
+      "Write",
+      "Edit",
+      "Glob",
+      "Grep",
+      "Skill",
+      "Agent",
+      "Workflow",
+      "Task",
+      "TodoWrite",
+      "Bash(python3 *)",
+      "Bash(/usr/bin/python3 *)",
+      "Bash(ls *)",
+      "Bash(cat *)",
+      "Bash(wc *)",
+      "Bash(PYTHONPATH=*)",
+      "Bash(cd *)",
+      "Bash(grep *)",
+      "Bash(head *)",
+      "Bash(tail *)",
+      "Bash(mkdir *)",
+      "Bash(cp *)"
+    ],
+    "regen": [
+      "Read",
+      "Glob",
+      "Grep"
+    ],
+    "intake": [
+      "Read"
+    ]
+  },
+  "denyTools": [
+    "Edit(~/.claude/skills/**)",
+    "Write(~/.claude/skills/**)",
+    "Edit(~/Desktop/VIASOX/Viasox Skills/**)",
+    "Write(~/Desktop/VIASOX/Viasox Skills/**)",
+    "Edit(~/Desktop/VIASOX/Reference Library/**)",
+    "Write(~/Desktop/VIASOX/Reference Library/**)",
+    "Bash(rm -rf *)",
+    "Bash(git push *)",
+    "Bash(curl *)"
+  ],
+  "timeoutsMinutes": {
+    "batch": 360,
+    "review": 120,
+    "regen": 6,
+    "intake": 4
+  },
+  "limits": {
+    "jsonMB": 2,
+    "uploadMB": 30,
+    "videoMB": 300,
+    "fetchSeconds": 180
+  },
+  "references": {
+    "formatPacks": "~/Desktop/VIASOX/Viasox Skills/format-packs",
+    "formatPackVideos": "~/Desktop/VIASOX/References by format",
+    "referenceLibrary": "~/Desktop/VIASOX/Reference Library"
+  },
+  "models": {
+    "batch": "",
+    "review": "",
+    "regen": "opus",
+    "intake": "opus"
+  },
+  "_modelsNote": "Empty = Claude Code's default model, the one her chats use. Quick edits and the screenshot read run on Opus to go easier on the allowance.",
+  "_permissionNote": "auto = Claude Code's own safety classifier reviews actions, as in her chats; if a plan does not offer it, set batch and review to acceptEdits and widen tools."
+}

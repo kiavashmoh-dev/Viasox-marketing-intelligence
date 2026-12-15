@@ -4,6 +4,9 @@
  */
 
 import type { LibraryEntry } from '../researchTypes';
+import { AD_FORMATS, adFormatLabel } from '../../core/adFormats';
+import type { AdFormatId } from '../../core/adFormats';
+import { entryAdFormat } from '../referenceFormats';
 import { productLabel, referenceBrand, referenceLabel } from './adResearchFormat';
 
 export type LibraryFilterField = 'brand' | 'product' | 'framework' | 'format';
@@ -16,7 +19,9 @@ export const FILTER_FIELDS: { field: LibraryFilterField; label: string; all: str
   { field: 'brand', label: 'Brand', all: 'All brands' },
   { field: 'product', label: 'Product', all: 'All products' },
   { field: 'framework', label: 'Framework', all: 'All frameworks' },
-  { field: 'format', label: 'Format', all: 'All formats' },
+  // The breakdown's own words, not the ad-format tag. With nothing chosen the
+  // dropdown reads its label, so the two format filters are not confused.
+  { field: 'format', label: 'Format, as described', all: 'Format, as described' },
 ];
 
 /** The value an entry has for a filter field (trimmed). */
@@ -65,6 +70,7 @@ function haystack(entry: LibraryEntry): string {
     b.theirHypothesis,
     b.ourHypothesis,
     b.adName,
+    adFormatLabel(entryAdFormat(entry)),
     entry.note,
   ]
     .filter((s): s is string => typeof s === 'string')
@@ -72,12 +78,59 @@ function haystack(entry: LibraryEntry): string {
     .toLowerCase();
 }
 
-/** Every word of the search must appear somewhere in the entry, and every
- *  set filter must match exactly. */
-export function filterEntries(entries: LibraryEntry[], query: string, filters: LibraryFilters): LibraryEntry[] {
+// ─── Ad format (the tag) ────────────────────────────────────────────────────
+
+/** The Ad format filter: '' = all, UNTAGGED = no format yet, else a preset id. */
+export type AdFormatFilter = '' | typeof UNTAGGED | AdFormatId;
+
+export const UNTAGGED = 'none';
+
+export const AD_FORMAT_FILTER_LABEL = 'Ad format';
+
+export interface AdFormatFilterOption {
+  value: AdFormatFilter;
+  label: string;
+  count: number;
+}
+
+/** The Ad format filter's options (after "All"): each preset with at least
+ *  one tagged reference, in preset order, then "No format yet" when some
+ *  have no tag. A selected option with no references left stays listed. */
+export function adFormatFilterOptions(entries: LibraryEntry[], selected: AdFormatFilter): AdFormatFilterOption[] {
+  const counts = new Map<AdFormatFilter, number>();
+  for (const e of entries) {
+    const v: AdFormatFilter = entryAdFormat(e) ?? UNTAGGED;
+    counts.set(v, (counts.get(v) ?? 0) + 1);
+  }
+  const options: AdFormatFilterOption[] = [];
+  for (const f of AD_FORMATS) {
+    const count = counts.get(f.id) ?? 0;
+    if (count > 0 || selected === f.id) options.push({ value: f.id, label: f.label, count });
+  }
+  const untagged = counts.get(UNTAGGED) ?? 0;
+  if (untagged > 0 || selected === UNTAGGED) options.push({ value: UNTAGGED, label: 'No format yet', count: untagged });
+  return options;
+}
+
+/** Whether an entry passes the Ad format filter. */
+export function matchesAdFormat(entry: LibraryEntry, adFormat: AdFormatFilter): boolean {
+  if (adFormat === '') return true;
+  const tag = entryAdFormat(entry);
+  return adFormat === UNTAGGED ? tag === null : tag === adFormat;
+}
+
+/** Every word of the search must appear somewhere in the entry, every set
+ *  filter must match exactly, and the entry must pass the Ad format filter. */
+export function filterEntries(
+  entries: LibraryEntry[],
+  query: string,
+  filters: LibraryFilters,
+  adFormat: AdFormatFilter = '',
+): LibraryEntry[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const set = FILTER_FIELDS.filter(({ field }) => filters[field]);
   return entries.filter((e) => {
+    if (!matchesAdFormat(e, adFormat)) return false;
     for (const { field } of set) if (entryValue(e, field) !== filters[field]) return false;
     if (words.length === 0) return true;
     const text = haystack(e);
@@ -85,8 +138,8 @@ export function filterEntries(entries: LibraryEntry[], query: string, filters: L
   });
 }
 
-export function hasActiveFilters(query: string, filters: LibraryFilters): boolean {
-  return query.trim() !== '' || FILTER_FIELDS.some(({ field }) => filters[field] !== '');
+export function hasActiveFilters(query: string, filters: LibraryFilters, adFormat: AdFormatFilter = ''): boolean {
+  return query.trim() !== '' || adFormat !== '' || FILTER_FIELDS.some(({ field }) => filters[field] !== '');
 }
 
 /** A plain date, for example "December 10, 2026". */
