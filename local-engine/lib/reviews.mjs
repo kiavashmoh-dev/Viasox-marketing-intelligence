@@ -97,7 +97,7 @@ async function run(ctx, id, briefId, dir, docxName, depth) {
   }
   const rj = path.join(dir, 'REVIEW.json');
   if (!fs.existsSync(rj)) {
-    s.status = 'failed'; s.error = 'The review finished without its suggestions file.'; saveState(dir, s);
+    s.status = 'failed'; s.error = `The review finished without its suggestions file.${r.stopReason ? ` ${r.stopReason}` : ''}`; saveState(dir, s);
     events.emit('error', { status: 'failed', message: s.error });
     return;
   }

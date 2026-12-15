@@ -1,0 +1,5 @@
+The earlier run of this batch stopped before it finished. The reason on record: {{reason}}
+
+Everything already written in the batch folder (`{{batchDir}}`) stands: the dissections, plans, decisions, content, briefs and delivery files there are this run's own work. Do not start the tasks over. Read `PROGRESS.jsonl`, `QUESTIONS.json` and `DONE.json` (when they exist) and look through `.pipeline/` and `delivery/` to see where each task stopped. Go on from there for every task that is not yet delivered ({{tasks}}), with the {{skill}} skill, and finish the job exactly as the batch's first prompt lays it out: the same folders, a `PROGRESS.jsonl` line per stage, a `delivered` line naming the files, questions in `QUESTIONS.json` without stopping.
+
+Where a step was handed to a helper agent that never reported back, do that step again (with a helper or yourself). Wait for every helper and every workflow you start to finish, and read its result, before you write your final answer. Write the final answer only when every task is delivered, blocked on a question, or failed with its reason, and `DONE.json` lists every task of this run. Then answer with one short paragraph.

@@ -20,6 +20,20 @@ function imageExt(buf) {
 
 const str = (v, n = 500) => (typeof v === 'string' ? v.slice(0, n) : v == null ? '' : String(v).slice(0, n));
 
+// The medium as read: the usual values (Shortform, Midform, Expanded, Longform, with or without a
+// bracketed length such as "Longform(3-5min)") and any other text are kept exactly as the screenshot says.
+// When the reading left the medium empty but a cell of the row holds one of the usual values (the
+// column's header was cropped off), that cell's text is the medium.
+const MEDIUM_RX = /^\s*(short|mid|long)[\s-]?form\b|^\s*expanded\b/i;
+export function mediumOf(t, columns) {
+  const own = str(t.medium, 100).trim();
+  if (own) return own;
+  const byHeader = Object.entries(columns).find(([k, v]) => /medium|length|duration/i.test(k) && String(v).trim());
+  if (byHeader) return String(byHeader[1]).trim().slice(0, 100);
+  const byValue = [...Object.values(columns), str(t.adType, 100), str(t.angle, 300)].find((v) => MEDIUM_RX.test(String(v)));
+  return byValue ? String(byValue).trim().slice(0, 100) : '';
+}
+
 export function normaliseTasks(list) {
   if (!Array.isArray(list)) return [];
   return list.slice(0, 60).filter((t) => t && typeof t === 'object').map((t) => {
@@ -27,7 +41,7 @@ export function normaliseTasks(list) {
     if (t.columns && typeof t.columns === 'object') for (const [k, v] of Object.entries(t.columns).slice(0, 40)) columns[str(k, 80)] = str(v);
     const aw = typeof t.awareness === 'string' ? t.awareness.toLowerCase().trim() : null;
     return {
-      name: str(t.name, 200).trim(), product: str(t.product, 100), angle: str(t.angle), medium: str(t.medium, 100), adType: str(t.adType, 100),
+      name: str(t.name, 200).trim(), product: str(t.product, 100), angle: str(t.angle), medium: mediumOf(t, columns), adType: str(t.adType, 100),
       formatId: isFormat(t.formatId) ? t.formatId : null, awareness: AWARE.has(aw) ? aw : null, columns,
     };
   });

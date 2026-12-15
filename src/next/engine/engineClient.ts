@@ -413,6 +413,14 @@ export function createEngineClient({ baseUrl, token, fetchImpl }: EngineClientOp
       return unwrap<BatchDetail>(await post(`/batches/${seg(id)}/cancel`, {}, signal), 'batch');
     },
 
+    /**
+     * POST /batches/:id/retry: a failed or stopped batch goes on from where it stopped (the engine resumes
+     * the run's session; delivered briefs stay) → the batch as it is now, running again.
+     */
+    async retryBatch(id: string, signal?: AbortSignal): Promise<BatchDetail> {
+      return unwrap<BatchDetail>(await post(`/batches/${seg(id)}/retry`, {}, signal), 'batch');
+    },
+
     /** GET /briefs */
     async listBriefs(signal?: AbortSignal): Promise<BriefSummary[]> {
       return listOf<BriefSummary>(await get('/briefs', signal), 'briefs');

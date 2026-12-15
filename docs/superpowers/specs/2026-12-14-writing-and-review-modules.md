@@ -88,6 +88,7 @@ references/<refId>/           video, and the skill's prep when it has been run
 | `GET /batches/:id/events` | server-sent events: progress lines, questions, task status changes, done |
 | `POST /batches/:id/answer` | `{questionId, answer}` → resumes the run's session with her answer |
 | `POST /batches/:id/cancel` | stops the run; delivered briefs stay |
+| `POST /batches/:id/retry` | a `failed` or `cancelled` batch (or a `done` one with a failed task), nothing running for it → resumes the run's session (`--resume`, prompt `prompts/retry.md`: the earlier run stopped, the reason on record, everything in the batch folder stands, go on from `PROGRESS.jsonl` and `.pipeline/` and finish); with no session, or when the resume is refused, a fresh run in the same folder with the batch prompt plus the same paragraph → `{batch}` running again (409 `busy`, `not_stopped`, `nothing_to_retry`); the batch object carries `error` (why it stopped) and `canRetry` |
 | `GET /briefs` | every brief the editor can open: `{id, name, formatId, product, origin, updatedAt, words, runtime, reviewId?}` |
 | `GET /briefs/:id` | `{brief:{id, name, formatId, product, rows:[…], script:[{rowId, text}], facts:{words, runtime, clips}, warnings:[{rowId?, text}], canUndo}}` |
 | `POST /briefs/:id/ops` | `{op:'edit', rowId, field, value}` · `{op:'insert', afterRowId, row:{shot, line, overlay, labelHint?}}` · `{op:'delete', rowId}` · `{op:'undo'}` → the new brief |

@@ -18,6 +18,41 @@ export function findClaude(cfg) {
   return null;
 }
 
+// Batch and review runs start helper agents in the background. Headless Claude Code stops them ten
+// minutes after the main turn ends unless this variable says otherwise (saved headless.md, "Background
+// tasks at exit"); 0 = no ceiling. The run's own time limit (timeoutsMinutes) still bounds the run.
+export const BG_WAIT_VAR = 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS';
+const WAITS_FOR_HELPERS = new Set(['batch', 'review']);
+
+// The environment for one run: every child's PATH, plus the background wait for batch and review runs
+// (their resumed sessions included: an answer or a retry runs as kind 'batch').
+export function runEnv(cfg, kind) {
+  const extra = {};
+  const ms = Number(cfg.backgroundWaitMs);
+  if (WAITS_FOR_HELPERS.has(kind) && cfg.backgroundWaitMs !== '' && cfg.backgroundWaitMs != null && Number.isFinite(ms) && ms >= 0) extra[BG_WAIT_VAR] = String(Math.floor(ms));
+  return childEnv(cfg, extra);
+}
+
+const NUM_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+// A plain reason for a run that ended early, from what Claude Code printed on stderr; null when it says none.
+export function stopReasonFrom(stderr) {
+  const t = String(stderr || '');
+  const m = t.match(/Background tasks still running (\d+)\s*m(?:in)?\b[^\n]*stopping them/i);
+  if (m) {
+    const n = Number(m[1]);
+    return `The engine stopped its helper agents after waiting ${NUM_WORDS[n] || n} ${n === 1 ? 'minute' : 'minutes'}.`;
+  }
+  if (/Background tasks still running[^\n]*stopping them/i.test(t)) return 'The engine stopped its helper agents before they finished.';
+  if (/Nothing reads the output any more/i.test(t)) return 'The engine stopped its background work because nothing was reading its output.';
+  if (/max(imum)?[- ]budget/i.test(t) && /stop/i.test(t)) return 'The engine reached its spending cap and stopped its background work.';
+  return null;
+}
+
+// A resume that Claude Code refused because it does not know the session.
+export function resumeRefused(text) {
+  return /no conversation found|session[^\n]{0,40}not found|could not (?:find|resume)[^\n]{0,30}session/i.test(String(text || ''));
+}
+
 const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
 
 export function createClaudeEngine(cfg, log = console.log) {
@@ -69,14 +104,15 @@ export function createClaudeEngine(cfg, log = console.log) {
     const addDirs = workDir !== cwd ? [workDir] : [];
     probe(true);
     const cmd = status.command;
-    const kind = purpose === 'answer' ? 'batch' : purpose === 'accept' ? 'regen' : purpose;
+    const kind = purpose === 'answer' || purpose === 'retry' ? 'batch' : purpose === 'accept' ? 'regen' : purpose;
     const args = buildArgs({ prompt, resumeSessionId, tools, permissionMode: (cfg.permissionModes || {})[kind], addDirs, model: (cfg.models || {})[kind] });
     const runDir = path.join(workDir, '.engine');
     fs.mkdirSync(runDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const promptFile = path.join(runDir, `prompt-${stamp}.md`);
     fs.writeFileSync(promptFile, prompt);
-    const line = commandLine(cmd, args, promptFile);
+    const env = runEnv(cfg, kind);
+    const line = (env[BG_WAIT_VAR] != null ? `${BG_WAIT_VAR}=${env[BG_WAIT_VAR]} ` : '') + commandLine(cmd, args, promptFile);
     fs.writeFileSync(path.join(runDir, `command-${stamp}.txt`), `cd ${shq(cwd)} && ${line}\n`);
     log(`[engine] ${resumeSessionId ? 'resume' : 'run'} in ${cwd}\n[engine] ${line}`);
     if (!cmd || !status.installed) {
@@ -84,7 +120,7 @@ export function createClaudeEngine(cfg, log = console.log) {
     }
 
     return new Promise((resolve) => {
-      const child = spawn(cmd, args, { cwd, env: childEnv(cfg), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       if (child.pid) children.add(child.pid);
       const transcript = fs.createWriteStream(path.join(runDir, `stream-${stamp}.jsonl`));
       let sessionId = resumeSessionId || null; let result = null; let buf = ''; let stderr = ''; let authFail = false;
@@ -149,7 +185,9 @@ export function createClaudeEngine(cfg, log = console.log) {
         else if (killedFor === 'timeout') error = 'The engine took too long and was stopped.';
         else if (!ok) error = status.signedIn === false ? 'The engine is not signed in. Open Terminal, run claude, and sign in.' : (text || stderr.trim().split('\n').pop() || `The engine stopped (exit ${code}).`).slice(0, 400);
         if (stderr.trim()) fs.writeFileSync(path.join(runDir, `stderr-${stamp}.txt`), stderr);
-        resolve({ ok, sessionId, resultText: text, error, cancelled: killedFor === 'cancelled' });
+        const stopReason = stopReasonFrom(stderr);
+        const resumeFailed = !!resumeSessionId && !ok && !killedFor && resumeRefused(`${text}\n${stderr}`);
+        resolve({ ok, sessionId, resultText: text, error, cancelled: killedFor === 'cancelled', ...(stopReason ? { stopReason } : {}), ...(resumeFailed ? { resumeFailed } : {}) });
       });
     });
   }

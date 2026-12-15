@@ -2,7 +2,9 @@
  * Script Writing, the batch: one card per task with its stage in words,
  * its last progress lines and, when the engine asks something, the
  * question answered in place. "Stop" asks once. Each finished task opens
- * its brief; "Download all" saves one Word document per brief.
+ * its brief; "Download all" saves one Word document per brief. A batch that
+ * failed or was stopped shows why, and "Try again" lets the engine go on
+ * from where it stopped.
  *
  * The batch is read again from the engine whenever this screen is shown,
  * then followed while it runs; the engine keeps working when she leaves.
@@ -19,6 +21,7 @@ import {
   downloadAll,
   openBrief,
   refreshBatch,
+  retryBatch,
   showStart,
   stopBatch,
   useWritingSession,
@@ -207,6 +210,32 @@ function StopControl() {
   );
 }
 
+// ─── Try again ──────────────────────────────────────────────────────────────
+
+function RetryPanel({ reason, canRetry }: { reason: string | null; canRetry: boolean }) {
+  const s = useWritingSession();
+  const busy = s.retry.busy;
+  return (
+    <div className="mt-5 rounded-xl border border-[#e7c4ba] bg-[#fbefeb] px-4 py-3" role="group" aria-label="The run stopped">
+      <p className="text-sm font-medium text-[#9a3f26]">The run stopped before every brief was finished.</p>
+      {reason && <p className="mt-1 text-sm leading-relaxed text-slate-700">{reason}</p>}
+      {canRetry && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-3">
+          <button type="button" onClick={() => void retryBatch()} disabled={busy} className={`${BTN_PRIMARY} !px-3 !py-1.5 !text-xs`}>
+            {busy ? 'Starting again…' : 'Try again'}
+          </button>
+          <span className="text-xs text-slate-500">The engine goes on from where it stopped. Briefs already finished stay.</span>
+        </div>
+      )}
+      {s.retry.error && (
+        <p className="mt-2 text-xs text-red-700" role="alert">
+          {s.retry.error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ─── The page ───────────────────────────────────────────────────────────────
 
 export default function BatchScreen() {
@@ -286,6 +315,10 @@ export default function BatchScreen() {
           </div>
         )}
 
+        {b && !live && b.tasks.some((t) => t.status === 'failed') && (b.canRetry || ((b.status === 'failed' || b.status === 'cancelled') && b.error)) && (
+          <RetryPanel reason={b.error ?? null} canRetry={Boolean(b.canRetry)} />
+        )}
+
         {s.stop.error && (
           <p className={`${ERROR_BOX} mt-5`} role="alert">
             {s.stop.error}
@@ -340,7 +373,7 @@ export default function BatchScreen() {
           </details>
         )}
 
-        {b && !live && delivered === 0 && (
+        {b && !live && delivered === 0 && !b.canRetry && (
           <p className="mt-6 text-sm text-slate-500">No brief was finished in this batch. Start a new one from the start page.</p>
         )}
       </div>

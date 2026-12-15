@@ -121,6 +121,21 @@ function settle(ctx, id) {
   if (s.status !== prev || s.status === 'done') batchEvents(ctx, id).emit(s.status === 'waiting' ? 'waiting' : 'done', { status: s.status, delivered: s.tasks.filter((t) => t.status === 'delivered').length, tasks: s.tasks.map((t) => ({ name: t.name, status: t.status, briefId: t.briefId })) });
 }
 
+// The batch prompt for one skill's tasks (a first run, or a fresh run after a resume was refused).
+function batchPrompt(ctx, dir, skill, tasks, req) {
+  return render('batch.md', {
+    skill, skillDir: path.join(ctx.cfg.skillsDir, skill), skillsDir: ctx.cfg.skillsDir, batchDir: dir,
+    tasks: dataBlock('the tasks', tasks.map((t) => `- ${t.name} · ${t.format} · product: ${t.product || '—'} · medium: ${t.medium || '—'} · angle: ${t.angle || '—'} · awareness: ${t.awareness || '—'} · reference: ${t.reference ? `refs/${t.refId}/ (${t.reference.title || 'untitled'})` : 'none'}`).join('\n')),
+    note: dataBlock('the strategist\'s note', req.note || '(no note this week)'),
+  });
+}
+
+// The "go on from what is there" paragraph: the whole prompt of a resumed retry, appended to the batch
+// prompt for a fresh one.
+function retryPrompt(dir, skill, names, reason) {
+  return render('retry.md', { batchDir: dir, skill, tasks: names.join(', ') || 'none', reason: reason || 'none was recorded.' });
+}
+
 async function runJob(ctx, id, job, signal) {
   const dir = ctx.ws.batchDir(id);
   let s = load(ctx, id);
@@ -128,17 +143,20 @@ async function runJob(ctx, id, job, signal) {
   if (!group) return;
   const req = readJsonFile(path.join(dir, 'request.json'), {});
   const tasks = req.tasks.filter((t) => group.tasks.includes(t.name));
-  const skillDir = path.join(ctx.cfg.skillsDir, job.skill);
   const events = batchEvents(ctx, id);
-  let prompt; let resume = null; let hint;
+  let prompt; let resume = null; let hint; let purpose = job.kind === 'run' ? 'batch' : 'answer';
 
   if (job.kind === 'run') {
-    prompt = render('batch.md', {
-      skill: job.skill, skillDir, skillsDir: ctx.cfg.skillsDir, batchDir: dir,
-      tasks: dataBlock('the tasks', tasks.map((t) => `- ${t.name} · ${t.format} · product: ${t.product || '—'} · medium: ${t.medium || '—'} · angle: ${t.angle || '—'} · awareness: ${t.awareness || '—'} · reference: ${t.reference ? `refs/${t.refId}/ (${t.reference.title || 'untitled'})` : 'none'}`).join('\n')),
-      note: dataBlock('the strategist\'s note', req.note || '(no note this week)'),
-    });
+    prompt = batchPrompt(ctx, dir, job.skill, tasks, req);
     hint = { tasks: tasks.map((t) => ({ name: t.name, formatId: t.formatId })), skill: job.skill, askQuestion: s.groups[0] === group || s.groups.indexOf(group) === 0, totalTasks: s.tasks.length };
+    group.status = 'running';
+  } else if (job.kind === 'retry') {
+    // Goes on from where the earlier run stopped: its session resumed, or (with no session) a fresh run.
+    const open = s.tasks.filter((t) => group.tasks.includes(t.name) && t.status !== 'delivered').map((t) => t.name);
+    const again = retryPrompt(dir, job.skill, open, job.reason);
+    hint = { tasks: tasks.filter((t) => open.includes(t.name)).map((t) => ({ name: t.name, formatId: t.formatId })), skill: job.skill, totalTasks: s.tasks.length };
+    if (group.sessionId) { resume = group.sessionId; prompt = again; purpose = 'retry'; }
+    else { prompt = `${batchPrompt(ctx, dir, job.skill, tasks, req)}\n\n## This is a second attempt\n\n${again}`; purpose = 'batch'; hint = { ...hint, askQuestion: false }; }
     group.status = 'running';
   } else {
     if (!group.sessionId) { events.emit('progress', { task: null, stage: null, line: 'The answer could not be passed on: the run has no session to resume.' }); return; }
@@ -154,34 +172,56 @@ async function runJob(ctx, id, job, signal) {
   }
   save(ctx, s);
 
+  const startedAt = Date.now();
   const watcher = setInterval(() => { try { poll(ctx, id); } catch (e) { console.error('[batch poll]', e); } }, POLL_MS);
-  const r = await ctx.engine.run({
-    ...runPlace(ctx.cfg, dir), prompt, resumeSessionId: resume || undefined, tools: ctx.cfg.tools.batch,
-    timeoutMs: ctx.cfg.timeoutsMinutes.batch * 60000, signal, purpose: job.kind === 'run' ? 'batch' : 'answer', hint,
+  const go = (p, resumeId, purp, h) => ctx.engine.run({
+    ...runPlace(ctx.cfg, dir), prompt: p, resumeSessionId: resumeId || undefined, tools: ctx.cfg.tools.batch,
+    timeoutMs: ctx.cfg.timeoutsMinutes.batch * 60000, signal, purpose: purp, hint: h,
     onEvent: (ev) => {
       if (ev.type === 'session') { const st = load(ctx, id); const g = st.groups.find((x) => x.skill === job.skill); if (g && !g.sessionId) { g.sessionId = ev.sessionId; save(ctx, st); } }
       else if (ev.type === 'progress') events.emit('engine', { skill: job.skill, line: ev.text });
     },
   });
+  let r = await go(prompt, resume, purpose, hint);
+  if (job.kind === 'retry' && resume && r.resumeFailed && !signal.aborted) {
+    // The session could not be resumed: a fresh run in the same folder, told to go on from what is there.
+    events.emit('progress', { task: null, stage: null, line: 'The earlier session could not be resumed; the engine starts again from what is already in the batch folder.' });
+    const st = load(ctx, id); const g = st.groups.find((x) => x.skill === job.skill); g.sessionId = null; save(ctx, st);
+    r = await go(`${batchPrompt(ctx, dir, job.skill, tasks, req)}\n\n## This is a second attempt\n\n${prompt}`, null, 'batch', { ...hint, askQuestion: false });
+  }
   clearInterval(watcher);
   poll(ctx, id);
   await finishDelivered(ctx, id);
 
   s = load(ctx, id);
   const g = s.groups.find((x) => x.skill === job.skill);
-  if (r.sessionId) g.sessionId = r.sessionId;
-  g.status = r.ok ? 'done' : r.cancelled ? 'cancelled' : 'failed';
-  const done = readJsonFile(path.join(dir, 'DONE.json'), { tasks: [] });
+  if (r.sessionId) g.sessionId = r.sessionId; // kept whatever happened, so the run can be resumed
+  const doneFile = path.join(dir, 'DONE.json');
+  // DONE.json counts only when this run wrote it (an earlier attempt's copy does not end this one).
+  const doneFresh = fs.existsSync(doneFile) && fs.statSync(doneFile).mtimeMs >= startedAt - 1000;
+  const done = readJsonFile(doneFile, { tasks: [] });
   const doneBy = new Map((Array.isArray(done?.tasks) ? done.tasks : []).map((t) => [t.task, t]));
+  const why = r.stopReason || null;
+  let endedEarly = false;
   for (const t of s.tasks.filter((x) => g.tasks.includes(x.name))) {
     if (t.status === 'delivered' || t.status === 'failed') continue;
     const d = doneBy.get(t.name);
     if (t.status === 'question' || d?.status === 'question') { setStatus(ctx, s, t, 'question'); continue; }
     if (r.cancelled) setStatus(ctx, s, t, 'failed', 'Stopped.');
-    else if (!r.ok) setStatus(ctx, s, t, 'failed', r.error || 'The engine stopped.');
-    else setStatus(ctx, s, t, 'failed', d?.note ? str(d.note) : 'The run ended without delivering this task.');
+    else if (!r.ok) setStatus(ctx, s, t, 'failed', [r.error || 'The engine stopped.', why].filter(Boolean).join(' '));
+    else if (doneFresh && d?.note) setStatus(ctx, s, t, 'failed', str(d.note));
+    else { endedEarly = !doneFresh; setStatus(ctx, s, t, 'failed', ['The run ended without delivering this task.', why].filter(Boolean).join(' ')); }
   }
-  if (!r.ok && !r.cancelled) events.emit('progress', { task: null, stage: 'failed', line: r.error || 'The engine stopped.' });
+  g.status = r.cancelled ? 'cancelled' : !r.ok ? 'failed' : endedEarly ? 'stopped' : 'done';
+  if (r.cancelled) g.error = 'The strategist stopped the run.';
+  else if (!r.ok) g.error = [r.error || 'The engine stopped.', why].filter(Boolean).join(' ');
+  // Shown to the strategist as the reason (plain words; no file names).
+  else if (endedEarly) g.error = why || 'The run ended before it finished every brief.';
+  else g.error = null;
+  if (g.error && !r.cancelled) {
+    s.error = g.error;
+    events.emit('progress', { task: null, stage: 'failed', line: g.error });
+  }
   s.updatedAt = nowIso();
   save(ctx, s);
   if (r.ok && job.kind === 'run' && r.resultText) events.emit('progress', { task: null, stage: null, line: str(r.resultText, 600) });
@@ -307,12 +347,51 @@ function locate(dir, name, info) {
 // ---------------------------------------------------------------- the calls
 function view(s, full) {
   const tasks = s.tasks.map((t) => ({ name: t.name, product: t.product, formatId: t.formatId, refId: t.refId, status: t.status, lines: full ? t.lines : t.lines.slice(-2), briefId: t.briefId, error: t.error }));
-  const out = { id: s.id, createdAt: s.createdAt, updatedAt: s.updatedAt, status: s.status, tasks };
+  const out = { id: s.id, createdAt: s.createdAt, updatedAt: s.updatedAt, status: s.status, tasks, error: s.status === 'running' || s.status === 'waiting' ? null : s.error || null, canRetry: canRetry(s) };
   if (full) {
     out.note = s.note;
     out.questions = s.questions.map(({ id, task, question, options, answered, answer }) => ({ id, task, question, options, answered, answer }));
   }
   return out;
+}
+
+// A batch can be tried again when nothing is running for it, it is failed, stopped, or finished with a
+// task that failed, and it has a task that is neither delivered nor waiting on a question.
+function canRetry(s) {
+  const l = live.get(s.id);
+  if (l && (l.running || l.queue.length)) return false;
+  if (!['failed', 'cancelled', 'done'].includes(s.status)) return false;
+  return s.tasks.some((t) => t.status === 'failed');
+}
+
+export function retryBatch(ctx, id) {
+  const s = load(ctx, checkId('batch', id));
+  if (!s) throw err(404, 'not_found', 'No such batch.');
+  const l = live.get(id);
+  if (l && (l.running || l.queue.length)) throw err(409, 'busy', 'The engine is still working on this batch (or still stopping it). Try again in a moment.');
+  if (!['failed', 'cancelled', 'done'].includes(s.status)) throw err(409, 'not_stopped', 'This batch is still running.');
+  const open = s.tasks.filter((t) => t.status === 'failed');
+  if (!open.length) throw err(409, 'nothing_to_retry', 'Every task of this batch is delivered or waiting for an answer.');
+  const reasonFor = (g) => g.error || (s.status === 'cancelled' ? 'The strategist stopped the run.' : s.error) || open.find((t) => g.tasks.includes(t.name))?.error || null;
+  const jobs = [];
+  for (const g of s.groups) {
+    if (!open.some((t) => g.tasks.includes(t.name))) continue;
+    jobs.push({ kind: 'retry', skill: g.skill, reason: reasonFor(g) });
+    g.status = 'queued';
+  }
+  for (const t of open) {
+    t.status = 'queued'; t.error = null;
+    t.lines.push('Trying again: the engine goes on from where it stopped.'); t.lines = t.lines.slice(-KEEP_LINES);
+  }
+  s.status = 'running'; s.error = null; s.retries = (s.retries || 0) + 1;
+  s.updatedAt = nowIso();
+  save(ctx, s);
+  const events = batchEvents(ctx, id);
+  events.emit('retry', { attempt: s.retries, tasks: open.map((t) => t.name) });
+  events.emit('progress', { task: null, stage: null, line: 'Trying again: the engine goes on from where the earlier run stopped.' });
+  for (const t of open) events.emit('status', { task: t.name, status: 'queued', line: 'Trying again: the engine goes on from where it stopped.' });
+  for (const j of jobs) enqueue(ctx, id, j);
+  return { batch: view(load(ctx, id), true) };
 }
 
 export function listBatches(ctx) {
@@ -356,7 +435,7 @@ export function cancelBatch(ctx, id) {
   if (!s) throw err(404, 'not_found', 'No such batch.');
   const l = live.get(id);
   if (l) { l.queue.length = 0; if (l.controller) l.controller.abort(); }
-  s.status = 'cancelled';
+  s.status = 'cancelled'; s.error = 'Stopped.';
   for (const t of s.tasks) if (t.status !== 'delivered' && t.status !== 'failed') { t.status = 'failed'; t.error = 'Stopped.'; t.lines.push('Stopped.'); }
   s.updatedAt = nowIso();
   save(ctx, s);
@@ -371,6 +450,8 @@ export function recoverBatches(ctx) {
     if (!s || s.status !== 'running') continue;
     for (const t of s.tasks) if (!['delivered', 'failed', 'question'].includes(t.status)) { t.status = 'failed'; t.error = 'The helper was closed during the run.'; t.lines.push(t.error); }
     s.status = s.questions.some((q) => !q.answered) ? 'waiting' : 'failed';
+    s.error = 'The helper was closed during the run.';
+    for (const g of s.groups || []) if (g.status === 'running' || g.status === 'queued') { g.status = 'failed'; g.error = s.error; }
     s.updatedAt = nowIso();
     save(ctx, s);
   }

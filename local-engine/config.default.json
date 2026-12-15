@@ -131,6 +131,8 @@
     "Bash(git push *)",
     "Bash(curl *)"
   ],
+  "backgroundWaitMs": 0,
+  "_backgroundWaitNote": "0 = wait for helper agents as long as they run; the run's own time limit still bounds it. Sets CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS for batch and review runs (and their resumed sessions).",
   "timeoutsMinutes": {
     "batch": 360,
     "review": 120,

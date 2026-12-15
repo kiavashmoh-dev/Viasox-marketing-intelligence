@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { stopReasonFrom } from './claude.mjs';
 
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) return reject(new Error('cancelled'));
@@ -72,8 +73,11 @@ export function createFakeEngine(cfg) {
     const sessionId = opts.resumeSessionId || `fake-${crypto.randomBytes(6).toString('hex')}`;
     onEvent({ type: 'session', sessionId });
     try {
-      const resultText = await (PLAYS[purpose] || (() => { throw new Error(`The fake engine has no play for "${purpose}".`); }))(cfg, { ...opts, cwd: opts.workDir || opts.cwd }, hint, signal, onEvent);
-      return { ok: true, sessionId, resultText: resultText || '', error: null };
+      const out = await (PLAYS[purpose] || (() => { throw new Error(`The fake engine has no play for "${purpose}".`); }))(cfg, { ...opts, cwd: opts.workDir || opts.cwd }, hint, signal, onEvent);
+      // A play answers its result text, or {text, stderr} when it plays a run that ended early.
+      const resultText = typeof out === 'string' ? out : out?.text || '';
+      const stopReason = typeof out === 'object' && out ? stopReasonFrom(out.stderr) : null;
+      return { ok: true, sessionId, resultText, error: null, ...(stopReason ? { stopReason } : {}) };
     } catch (e) {
       if (e.message === 'cancelled') return { ok: false, sessionId, resultText: '', error: 'Stopped.', cancelled: true };
       return { ok: false, sessionId, resultText: '', error: e.message };
@@ -83,12 +87,30 @@ export function createFakeEngine(cfg) {
   return { kind: 'fake', status, probe: () => status, run, buildArgs: () => [], commandLine: () => '(fake engine)', killAll: () => {} };
 }
 
+// The switch for a run that ends early: VX_FAKE_END_EARLY lists task names (comma-separated). A first run
+// with one of them plays the first real failure: it gets the reference and the plans going, ends its turn
+// with "the planners are running in the background", writes no DONE.json, and its stderr says Claude Code
+// stopped the helper agents after ten minutes. A retry of it delivers.
+const endEarlyNames = () => new Set(String(process.env.VX_FAKE_END_EARLY || '').split(',').map((x) => x.trim()).filter(Boolean));
+const STOPPED_HELPERS = 'Background tasks still running 10m after the last turn (subagent "Plan A", subagent "Plan B"); stopping them. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.';
+
 const PLAYS = {
   // A week's run for one skill. hint: {tasks:[{name, formatId}], askQuestion, totalTasks}
   async batch(cfg, { cwd }, hint, signal, onEvent) {
     const prog = path.join(cwd, 'PROGRESS.jsonl');
     const put = (o) => fs.appendFileSync(prog, JSON.stringify(o) + '\n');
     const tasks = hint.tasks || [];
+    const early = endEarlyNames();
+    if (tasks.some((t) => early.has(t.name))) {
+      for (const t of tasks) {
+        put({ task: t.name, stage: 'reference', line: `Reference dissected for ${t.name} (sample).` });
+        await sleep(300, signal);
+        put({ task: t.name, stage: 'planning', line: 'Two plans are being written by helper agents (sample).' });
+        onEvent({ type: 'progress', text: `${t.name}: planning` });
+        await sleep(300, signal);
+      }
+      return { text: 'Both planners are running in the background; the judging follows when their plans arrive.', stderr: STOPPED_HELPERS };
+    }
     const fixtures = fixtureBriefs(cfg.fixturesDir);
     if (!fixtures.length) throw new Error('The fake engine has no finished briefs in fixtures/briefs/.');
     const picks = pickFixtures(fixtures, tasks);
@@ -122,6 +144,11 @@ const PLAYS = {
     }
     fs.writeFileSync(path.join(cwd, 'DONE.json'), JSON.stringify({ tasks: mergeDone(cwd, done) }, null, 2));
     return 'Sample run finished.';
+  },
+
+  // Resumed after a run that stopped early: goes on and delivers. hint: {tasks:[{name, formatId}]}
+  async retry(cfg, opts, hint, signal, onEvent) {
+    return (await PLAYS.answer(cfg, opts, hint, signal, onEvent)).replace('answer handled', 'retry finished');
   },
 
   // Resumed after an answer. hint: {tasks:[{name, formatId}], answers}

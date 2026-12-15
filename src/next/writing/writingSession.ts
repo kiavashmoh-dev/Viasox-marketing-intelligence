@@ -96,6 +96,8 @@ export interface WritingSnapshot {
   generalLines: string[];
   answers: Record<string, { busy: boolean; error: string | null }>;
   stop: { busy: boolean; error: string | null };
+  /** "Try again" on a failed or stopped batch. */
+  retry: { busy: boolean; error: string | null };
   download: { busy: boolean; done: number; total: number; message: string | null; tone: 'ok' | 'error' | null };
 
   // Brief
@@ -132,6 +134,7 @@ const INITIAL: WritingSnapshot = {
   generalLines: [],
   answers: {},
   stop: { busy: false, error: null },
+  retry: { busy: false, error: null },
   download: { busy: false, done: 0, total: 0, message: null, tone: null },
   briefId: null,
   briefBack: 'start',
@@ -694,6 +697,7 @@ export function openBatch(batchId: string): void {
       generalLines: [],
       answers: {},
       stop: { busy: false, error: null },
+      retry: { busy: false, error: null },
       download: { busy: false, done: 0, total: 0, message: null, tone: null },
     });
   }
@@ -749,12 +753,23 @@ async function followBatch(id: string): Promise<void> {
   const { signal } = controller;
   const c = getClient();
   if (!snapshot.batch) set({ batchState: 'loading', batchError: null });
+  // A stopped batch whose run is still shutting down cannot be tried again yet; read it again a few
+  // times so "Try again" appears once the engine has let go of it.
+  let stoppingReads = 0;
   try {
     for (;;) {
       const detail = await c.getBatch(id, signal);
       if (signal.aborted || snapshot.batchId !== id) return;
       setBatchDetail(detail);
-      if (!batchIsLive(detail.status)) break;
+      if (!batchIsLive(detail.status)) {
+        const stopping = detail.status === 'cancelled' && !detail.canRetry && detail.tasks.some((t) => t.status === 'failed');
+        if (stopping && stoppingReads++ < 15) {
+          await sleep(2_000, signal);
+          if (signal.aborted) return;
+          continue;
+        }
+        break;
+      }
       const before = lastEventId;
       await c.batchEvents(id, (ev) => onBatchEvent(id, ev), signal, {
         after: lastEventId,
@@ -908,6 +923,32 @@ export async function stopBatch(): Promise<boolean> {
   } catch (err) {
     noteEngineError(err);
     set({ stop: { busy: false, error: `The run was not stopped. ${errorText(err)}` } });
+    return false;
+  }
+}
+
+/**
+ * "Try again": the engine goes on from where the failed or stopped run
+ * ended (briefs already written stay), and this page follows it again.
+ */
+export async function retryBatch(): Promise<boolean> {
+  const id = snapshot.batchId;
+  if (!id || snapshot.retry.busy) return false;
+  set({ retry: { busy: true, error: null } });
+  try {
+    const detail = await getClient().retryBatch(id);
+    if (snapshot.batchId !== id) return true;
+    // The run's lines start afresh on screen; the events bring the new ones.
+    set({ retry: { busy: false, error: null }, generalLines: [] });
+    setBatchDetail(detail);
+    if (attached) {
+      stopFollowing();
+      void followBatch(id);
+    }
+    return true;
+  } catch (err) {
+    noteEngineError(err);
+    set({ retry: { busy: false, error: `The batch did not start again. ${errorText(err)}` } });
     return false;
   }
 }

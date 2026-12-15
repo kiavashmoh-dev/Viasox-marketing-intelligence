@@ -13,7 +13,7 @@ import { makeEngine } from './lib/engine/index.mjs';
 import { pyMode } from './lib/py.mjs';
 import { intakeScreenshot } from './lib/intake.mjs';
 import { getReference, listReferences, registerReference } from './lib/references.mjs';
-import { createBatch, listBatches, getBatch, answerQuestion, cancelBatch, batchEvents, recoverBatches } from './lib/batches.mjs';
+import { createBatch, listBatches, getBatch, answerQuestion, cancelBatch, retryBatch, batchEvents, recoverBatches } from './lib/batches.mjs';
 import { listBriefs, openBrief, briefOps, regen, importDocx, exportDocx, briefEvents } from './lib/briefs.mjs';
 import { createReview, getReview, actOnSuggestion, reviewEvents, cancelReview } from './lib/reviews.mjs';
 
@@ -127,6 +127,7 @@ function buildRoutes(ctx) {
   }, true);
   add('POST', '/batches/([^/]+)/answer', async (req, res, [id]) => ok(res, answerQuestion(ctx, id, await readJson(req, jsonMax(ctx)))));
   add('POST', '/batches/([^/]+)/cancel', (req, res, [id]) => ok(res, cancelBatch(ctx, id)));
+  add('POST', '/batches/([^/]+)/retry', (req, res, [id]) => ok(res, retryBatch(ctx, id)));
 
   add('GET', '/briefs', async (req, res) => ok(res, await listBriefs(ctx)));
   add('POST', '/briefs/import', async (req, res, p, url) => {

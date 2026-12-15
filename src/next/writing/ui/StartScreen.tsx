@@ -231,9 +231,10 @@ function Lists() {
                       <span className="ml-2 text-xs text-slate-500">{batchStatusWords(b.status)}</span>
                     </p>
                     <p className="truncate text-xs text-slate-500">{batchLine(b)}</p>
+                    {!live && b.canRetry && b.error && <p className="truncate text-xs text-[#9a3f26]" title={b.error}>{b.error}</p>}
                   </div>
-                  <button type="button" onClick={() => openBatch(b.id)} className={BTN_SECONDARY}>
-                    Open
+                  <button type="button" onClick={() => openBatch(b.id)} className={BTN_SECONDARY} title={b.canRetry ? 'Open it to see why it stopped and try again' : undefined}>
+                    {b.canRetry ? 'Open to try again' : 'Open'}
                   </button>
                 </li>
               );

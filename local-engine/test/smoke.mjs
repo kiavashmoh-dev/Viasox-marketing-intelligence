@@ -86,6 +86,24 @@ async function step(name, fn) {
   }
 }
 
+// The task the fake engine plays as the first real failure (ends its turn with helpers still working).
+const EARLY = 'SOX-9001_COMP';
+
+// A stand-in for Claude Code's program: records the background-wait variable it was given, answers in
+// stream-json, prints the ten-minute stop on stderr, and refuses to resume the session "gone".
+const MOCK_CLAUDE = `#!/bin/sh
+case "$1" in --version) echo "9.9.9 (mock claude)"; exit 0;; auth) exit 0;; esac
+printf '%s' "\${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-unset}" > "$(pwd)/bg-wait.txt"
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--resume" ] && [ "$a" = "gone" ]; then echo "No conversation found with session ID: gone" >&2; exit 1; fi
+  prev="$a"
+done
+echo '{"type":"system","subtype":"init","session_id":"mock-1"}'
+echo 'Background tasks still running 10m after the last turn (subagent "Plan A"); stopping them. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.' >&2
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Both planners are running in the background.","session_id":"mock-1"}'
+`;
+
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const okStatus = (r, want = [200, 201]) => assert([].concat(want).includes(r.status), `HTTP ${r.status} ${r.json?.error ? `${r.json.error.code}: ${r.json.error.message}` : r.buf.toString().slice(0, 200)}`);
 
@@ -95,7 +113,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vx-engine-smoke-'));
   const port = await spare();
-  const env = { ...process.env };
+  const env = { ...process.env, VX_FAKE_END_EARLY: EARLY };
   console.log(`Brief program: ${env.VX_PY_STUB === '1' ? 'development stand-in (VX_PY_STUB=1)' : 'py/brief_ops.py'}; workspace ${tmp}`);
   const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs'), '--fake', '--port', String(port), '--workspace', path.join(tmp, 'ws'), '--config-dir', path.join(tmp, 'cfg'), '--show-token'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; let errText = '';
@@ -316,6 +334,78 @@ async function main() {
     await step('brief list shows the review', async () => {
       const r = await request('GET', '/briefs'); okStatus(r);
       assert(r.json.briefs.find((b) => b.id === S.brief.id).reviewId === S.reviewId, 'no reviewId');
+    });
+    await step('a run that ends early: failed, with its reason, resumable', async () => {
+      const r = await request('POST', '/batches', { body: { tasks: [{ name: EARLY, product: 'Compression', angle: '', medium: 'Longform(3-5min)', formatId: 'ai-drama' }], note: 'Smoke test: the run ends early.' } }); okStatus(r);
+      S.early = r.json.batchId;
+      await follow(`/batches/${S.early}/events`, (e) => e.type === 'done', 30000);
+      const b = (await request('GET', `/batches/${S.early}`)).json.batch;
+      const t = b.tasks[0];
+      assert(b.status === 'failed', `status ${b.status}`);
+      assert(t.status === 'failed' && /without delivering/.test(t.error) && /helper agents after waiting ten minutes/.test(t.error), `task error "${t.error}"`);
+      assert(/helper agents after waiting ten minutes/.test(b.error || ''), `batch error "${b.error}"`);
+      assert(b.canRetry === true, 'canRetry is not true');
+      const st = JSON.parse(fs.readFileSync(path.join(tmp, 'ws', 'batches', S.early, 'state.json'), 'utf8'));
+      assert(st.groups[0].sessionId, 'no session id kept');
+      assert(!fs.existsSync(path.join(tmp, 'ws', 'batches', S.early, 'DONE.json')), 'DONE.json was written');
+      return `"${t.error}" · session ${st.groups[0].sessionId}`;
+    });
+    await step('try again: the batch runs again and delivers', async () => {
+      const r = await request('POST', `/batches/${S.early}/retry`, { body: {} }); okStatus(r, 200);
+      assert(r.json.batch.status === 'running' && r.json.batch.tasks[0].status === 'queued' && !r.json.batch.canRetry, `after retry ${JSON.stringify(r.json.batch).slice(0, 200)}`);
+      const again = await request('POST', `/batches/${S.early}/retry`, { body: {} });
+      assert(again.status === 409, `a second retry while running got ${again.status}`);
+      const seen = [];
+      await follow(`/batches/${S.early}/events`, (e) => e.type === 'done' && e.data.delivered === 1, 30000, seen);
+      assert(seen.some((e) => e.type === 'retry'), 'no retry event');
+      const b = (await request('GET', `/batches/${S.early}`)).json.batch;
+      assert(b.status === 'done' && b.tasks[0].status === 'delivered' && b.tasks[0].briefId && !b.error && !b.canRetry, `after delivery ${JSON.stringify(b).slice(0, 300)}`);
+      const prompts = fs.readdirSync(path.join(tmp, 'ws', 'batches', S.early)).filter((f) => f === 'DONE.json');
+      assert(prompts.length === 1, 'no DONE.json after the retry');
+      const none = await request('POST', `/batches/${S.early}/retry`, { body: {} });
+      assert(none.status === 409 && none.json.error.code === 'nothing_to_retry', `retry of a delivered batch got ${none.status}`);
+      return `delivered ${b.tasks[0].briefId}`;
+    });
+    await step('intake: the medium keeps what the screenshot says', async () => {
+      const { normaliseTasks } = await import(path.join(ROOT, 'lib', 'intake.mjs'));
+      const got = normaliseTasks([
+        { name: 'SOX-1878_COMP', medium: 'Longform(3-5min)', formatId: 'ai-drama' },
+        { name: 'SOX-1865_ES', medium: '', columns: { Product: 'ES', 'Ad style': 'AI Drama', 'Column 4': 'Longform(3-5min)' } },
+        { name: 'SOX-1', medium: 'Midform' }, { name: 'SOX-2', medium: 'Expanded (90s)' }, { name: 'SOX-3', medium: 'Something new' },
+      ]).map((t) => t.medium);
+      const want = ['Longform(3-5min)', 'Longform(3-5min)', 'Midform', 'Expanded (90s)', 'Something new'];
+      assert(JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}`);
+      const prompt = fs.readFileSync(path.join(ROOT, 'prompts', 'intake.md'), 'utf8');
+      assert(/Longform\(3-5min\)/.test(prompt) && /headers are not on it/.test(prompt), 'the intake prompt does not cover a medium without its header');
+      return got.join(' | ');
+    });
+    await step('real engine (mock claude): batch and review runs wait for helper agents', async () => {
+      const { createClaudeEngine, BG_WAIT_VAR } = await import(path.join(ROOT, 'lib', 'engine', 'claude.mjs'));
+      const bin = path.join(tmp, 'mockbin'); fs.mkdirSync(bin);
+      const mock = path.join(bin, 'claude'); fs.writeFileSync(mock, MOCK_CLAUDE, { mode: 0o755 });
+      const saved = process.env[BG_WAIT_VAR]; delete process.env[BG_WAIT_VAR];
+      const cfg = { claude: mock, claudeSearch: [], childPath: ['/usr/bin', '/bin'], permissionMode: 'acceptEdits', permissionModes: {}, models: {}, denyTools: [], backgroundWaitMs: 0 };
+      const eng = createClaudeEngine(cfg, () => {});
+      const at = (name) => { const d = path.join(tmp, 'mock', name); fs.mkdirSync(d, { recursive: true }); return d; };
+      const seen = {}; const out = {};
+      try {
+        for (const purpose of ['batch', 'answer', 'retry', 'review', 'intake', 'regen']) {
+          const d = at(purpose);
+          out[purpose] = await eng.run({ cwd: d, prompt: 'x', purpose, tools: ['Read'], timeoutMs: 20000 });
+          seen[purpose] = fs.readFileSync(path.join(d, 'bg-wait.txt'), 'utf8');
+        }
+        const gone = await eng.run({ cwd: at('gone'), prompt: 'x', purpose: 'retry', resumeSessionId: 'gone', timeoutMs: 20000 });
+        for (const p of ['batch', 'answer', 'retry', 'review']) assert(seen[p] === '0', `${p} run got ${BG_WAIT_VAR}=${seen[p]}`);
+        for (const p of ['intake', 'regen']) assert(seen[p] === 'unset', `${p} run got ${BG_WAIT_VAR}=${seen[p]}`);
+        assert(out.batch.ok && out.batch.stopReason === 'The engine stopped its helper agents after waiting ten minutes.', `stopReason ${out.batch.stopReason}`);
+        assert(!gone.ok && gone.resumeFailed === true, `a refused resume: ${JSON.stringify(gone)}`);
+        const cmdFile = fs.readdirSync(path.join(tmp, 'mock', 'batch', '.engine')).find((f) => f.startsWith('command-'));
+        assert(fs.readFileSync(path.join(tmp, 'mock', 'batch', '.engine', cmdFile), 'utf8').includes(`${BG_WAIT_VAR}=0 `), 'the logged command line lacks the variable');
+        const off = createClaudeEngine({ ...cfg, backgroundWaitMs: '' }, () => {});
+        await off.run({ cwd: at('off'), prompt: 'x', purpose: 'batch', timeoutMs: 20000 });
+        assert(fs.readFileSync(path.join(tmp, 'mock', 'off', 'bg-wait.txt'), 'utf8') === 'unset', 'an empty backgroundWaitMs still set the variable');
+      } finally { if (saved !== undefined) process.env[BG_WAIT_VAR] = saved; }
+      return Object.entries(seen).map(([k, v]) => `${k}=${v}`).join(' ') + ` · "${out.batch.stopReason}" · refused resume seen`;
     });
     await step('errors have the spec shape', async () => {
       const r = await request('GET', '/briefs/br_doesnotexist'); assert(r.status === 404 && r.json.error.code && r.json.error.message, `got ${r.status}`);

@@ -49,6 +49,12 @@ The content file is the skill's content JSON for that brief and the doc file is 
 
 A task that cannot be finished gets a `failed` line that says why in one plain sentence.
 
+## Helper agents: wait for every one
+
+You may start helper agents (the Agent tool) or staged workflows (the Workflow tool), in the foreground or the background. Before you write your final answer, wait for each helper and each workflow you started to finish and read its result; then carry on with the work its result feeds. Ending your turn while a helper is still working ends the run: nothing after it gets written.
+
+Your final answer comes only when every task of this run is delivered, blocked on a question in `QUESTIONS.json`, or failed with its reason, and `DONE.json` exists. A message such as "the planners are running in the background" or "the judging follows when their plans arrive" is never a final answer: wait for them and go on.
+
 ## At the end
 
 Write `DONE.json` in this folder:

@@ -280,6 +280,10 @@ export interface BatchSummary {
   updatedAt?: string;
   status: BatchStatus;
   tasks: BatchTaskState[];
+  /** Why the run stopped, in plain words, when it failed or was stopped (null while it runs). */
+  error?: string | null;
+  /** The batch can be tried again: nothing runs for it and a task failed. */
+  canRetry?: boolean;
 }
 
 /** A question the run could not answer from the note; her answer resumes it. */
