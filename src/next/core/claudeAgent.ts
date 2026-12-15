@@ -44,11 +44,24 @@ export interface AgentUsage {
   cacheWriteTokens: number;
 }
 
+/** Where a call stands among the calls of the same tool in one reply
+ *  (3 of 12), counted from 1. */
+export interface ToolPosition {
+  index: number;
+  total: number;
+}
+
 export interface AgentCallbacks {
   onTextDelta?: (delta: string) => void;
   /** Once per finished text block. */
   onAssistantText?: (fullText: string) => void;
-  onToolStart?: (call: ToolCall) => void;
+  /** The reply has started to write a call to this tool. A reply can hold
+   *  many calls and take minutes; none of them runs before it is complete. */
+  onToolWriting?: (name: string) => void;
+  /** The reply has finished writing this call and is still going on. The
+   *  call itself runs later (onToolStart), unless the reply breaks off. */
+  onToolWritten?: (call: ToolCall) => void;
+  onToolStart?: (call: ToolCall, position: ToolPosition) => void;
   onToolEnd?: (call: ToolCall, outcome: ToolOutcome, ms: number) => void;
   onModel?: (model: string) => void;
   /** Once per API response, with that response's token counts. */
@@ -370,7 +383,10 @@ async function streamOnce(
           const block = { ...(ev.content_block as Block) };
           if (block.type === 'text' && typeof block.text !== 'string') block.text = '';
           if (block.type === 'thinking' && typeof block.thinking !== 'string') block.thinking = '';
-          if (block.type === 'tool_use') partialJson.set(index, '');
+          if (block.type === 'tool_use') {
+            partialJson.set(index, '');
+            callbacks.onToolWriting?.(String(block.name));
+          }
           content[index] = block;
           break;
         }
@@ -405,6 +421,7 @@ async function streamOnce(
               block.input = {};
               block.__badJson = raw;
             }
+            if (!('__badJson' in block)) callbacks.onToolWritten?.(toolCallOf(block));
           }
           if (block.type === 'text') finishedTexts.push(String(block.text ?? ''));
           break;
@@ -532,17 +549,18 @@ function textOf(content: Block[]): string {
     .join('\n\n');
 }
 
+function toolCallOf(b: Block): ToolCall {
+  return {
+    id: String(b.id),
+    name: String(b.name),
+    input: (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>,
+  };
+}
+
 function toolCallsOf(content: Block[]): Array<{ call: ToolCall; badJson: string | null }> {
   return content
     .filter((b) => b.type === 'tool_use')
-    .map((b) => ({
-      call: {
-        id: String(b.id),
-        name: String(b.name),
-        input: (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>,
-      },
-      badJson: typeof b.__badJson === 'string' ? b.__badJson : null,
-    }));
+    .map((b) => ({ call: toolCallOf(b), badJson: typeof b.__badJson === 'string' ? b.__badJson : null }));
 }
 
 /** The assistant message as it goes back to the API: every block unchanged,
@@ -622,9 +640,12 @@ export async function runAgentTurn(
 
       // One after another, all answers in ONE user message.
       const results: Block[] = [];
+      const begun = new Map<string, number>();
       for (const { call, badJson } of calls) {
         if (opts.signal?.aborted) throw new AbortedError(false, 'first');
-        callbacks.onToolStart?.(call);
+        const index = (begun.get(call.name) ?? 0) + 1;
+        begun.set(call.name, index);
+        callbacks.onToolStart?.(call, { index, total: calls.filter((c) => c.call.name === call.name).length });
         const started = Date.now();
         let outcome: ToolOutcome;
         if (badJson !== null) {

@@ -141,13 +141,30 @@ export interface ResearchRun {
   sample?: boolean;
 }
 
+/** What the running turn has done so far (researchProgress.ts). */
+export interface ResearchProgress {
+  /** Brands whose ads were searched, as the agent typed them (a name or a website). */
+  brandsSearched: string[];
+  /** Keys of the ads it opened. */
+  adsRead: string[];
+  /** Brands whose opened videos all came without a script, with no reference yet. */
+  noScript: string[];
+  /** Brands with a script or a reference: never in noScript again. */
+  settled: string[];
+}
+
 /** What the engine tells the screen while a turn runs. */
 export type EngineEvent =
   | { type: 'text-delta'; delta: string }
   | { type: 'assistant-text'; text: string }
-  | { type: 'tool-start'; name: string; summary: string; activity: string }
+  /** The reply has started to write up a reference. */
+  | { type: 'writing' }
+  /** activity is null when its line was already shown (a reference put on
+   *  screen while the reply was still being written). */
+  | { type: 'tool-start'; name: string; summary: string; activity: string | null }
   | { type: 'tool-end'; name: string; summary: string; ok: boolean; ms: number }
   | { type: 'candidate'; candidate: Candidate }
+  | { type: 'progress'; progress: ResearchProgress }
   | { type: 'model'; model: string }
   | { type: 'credits'; remaining: number | null }
   | { type: 'notice'; text: string };

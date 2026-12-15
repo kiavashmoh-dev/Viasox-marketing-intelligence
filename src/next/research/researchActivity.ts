@@ -17,6 +17,7 @@ const SUBJECT_KEYS = [
   'advertiser',
   'advertiser_name',
   'query',
+  'q',
   'keywords',
   'keyword',
   'search',
@@ -47,8 +48,9 @@ function subjectOf(input: Record<string, unknown>): string | null {
   return null;
 }
 
-/** The status line for one tool call. */
-export function describeActivity(toolName: string, input: Record<string, unknown>): string {
+/** The status line for one tool call. adBrand: the brand of the ad a
+ *  scan_ad call opens, when the engine knows it. */
+export function describeActivity(toolName: string, input: Record<string, unknown>, adBrand: string | null = null): string {
   const args = input && typeof input === 'object' ? input : {};
   switch (toolName) {
     case 'search_ads': {
@@ -56,16 +58,22 @@ export function describeActivity(toolName: string, input: Record<string, unknown
       return s ? `Finding ads for "${s}"` : 'Finding ads';
     }
     case 'scan_ad':
-      return 'Reading an ad';
+      return adBrand ? `Reading an ad from ${adBrand}` : 'Reading an ad';
+    case 'get_brandtracker_transcripts':
+      return 'Reading ad scripts';
+    case 'search_tiktok_library':
+      return 'Looking at TikTok ads';
     case 'lookup': {
       const s = subjectOf(args);
-      return s ? `Looking up ${s}` : 'Looking something up';
+      // A bare page number says nothing to her.
+      return s && /[a-z]/i.test(s) ? `Looking up ${s}` : 'Looking up a brand';
     }
     case 'list_boards':
       return 'Opening your TrendTrack boards';
     case 'get_board':
     case 'list_board_items':
       return 'Reading your board';
+    case 'list_brandtracker_folders':
     case 'list_tracked_brands':
       return 'Checking your tracked brands';
     case 'get_brandtracker_scaling_ads':

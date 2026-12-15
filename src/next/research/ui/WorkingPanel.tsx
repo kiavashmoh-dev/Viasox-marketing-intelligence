@@ -1,17 +1,24 @@
 /**
  * While the agent works: the turning gear train with the status lines
  * beside it. The current line is prominent with an animated ellipsis; the
- * last few lines sit above it, fading. A quiet Cancel.
+ * last few lines sit above it, fading. Below it the time so far, what has
+ * been searched, read and found, and the brands without a script. A quiet
+ * Cancel.
  */
 
+import { useEffect, useState } from 'react';
+import type { ResearchProgress } from '../researchTypes';
 import { WorkingGears } from './Gears';
-import { plural } from './adResearchFormat';
+import { elapsedText, noScriptText, plural } from './adResearchFormat';
 import { BTN_QUIET } from './adResearchStyles';
 
 interface Props {
   activity: string | null;
   log: string[];
   found: number;
+  /** When the request was sent; null until it is. */
+  startedAt: number | null;
+  progress: ResearchProgress;
   onCancel: () => void;
 }
 
@@ -28,12 +35,25 @@ const ELLIPSIS_CSS = `
 const EARLIER = 3;
 const FADE = ['opacity-25', 'opacity-45', 'opacity-70'];
 
-export default function WorkingPanel({ activity, log, found, onCancel }: Props) {
+/** Ticks every second, so a long quiet step still shows that time is passing. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className="tabular-nums">{elapsedText(now - since)}</span>;
+}
+
+export default function WorkingPanel({ activity, log, found, startedAt, progress, onCancel }: Props) {
   const current = activity ?? log[log.length - 1] ?? 'Starting';
   // The lines before the current one (the log ends with the current line).
   const upTo = log.length && log[log.length - 1] === current ? log.length - 1 : log.length;
   const earlier = log.slice(Math.max(0, upTo - EARLIER), upTo);
   const fade = FADE.slice(FADE.length - earlier.length);
+  const searched = progress.brandsSearched.length;
+  const read = progress.adsRead.length;
+  const noScript = noScriptText(progress.noScript);
 
   return (
     <section
@@ -63,12 +83,16 @@ export default function WorkingPanel({ activity, log, found, onCancel }: Props) 
             <span>.</span>
           </span>
         </p>
-        <div className="mt-4 flex items-center gap-4 text-xs text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+          {startedAt !== null && <Elapsed since={startedAt} />}
+          {searched > 0 && <span className="tabular-nums">{plural(searched, 'brand', 'brands')} searched</span>}
+          {read > 0 && <span className="tabular-nums">{plural(read, 'ad', 'ads')} read</span>}
           <span className="tabular-nums">{plural(found, 'reference', 'references')} so far</span>
           <button type="button" onClick={onCancel} className={BTN_QUIET}>
             Cancel
           </button>
         </div>
+        {noScript && <p className="mt-2 text-xs text-slate-500">{noScript}</p>}
       </div>
     </section>
   );

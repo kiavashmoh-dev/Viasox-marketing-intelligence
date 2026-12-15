@@ -97,6 +97,20 @@ export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** Whole seconds and minutes: 45 sec, 6 min 12 sec. */
+export function elapsedText(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return minutes ? `${minutes} min ${seconds % 60} sec` : `${seconds} sec`;
+}
+
+/** Why some brands may come back empty, while the agent is still working. */
+export function noScriptText(brands: string[]): string | null {
+  if (brands.length === 0) return null;
+  const names = brands.length === 1 ? brands[0] : `${brands.slice(0, -1).join(', ')} and ${brands[brands.length - 1]}`;
+  return `No script available so far for ${names}. A brand without scripts may get no references.`;
+}
+
 /** The stats for a reference header: rank and movement, days running,
  *  reach and estimated spend, each only when TrendTrack gave it. */
 export function headerStats(stats: AdStats): { label: string; value: string; trend?: 'up' | 'down' }[] {

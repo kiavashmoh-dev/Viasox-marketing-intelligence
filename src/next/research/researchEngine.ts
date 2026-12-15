@@ -18,6 +18,7 @@ import { callTrendTrackTool, getTrendTrackUsage, listTrendTrackTools } from '../
 import { extractAds, findAd } from './adExtract';
 import { buildSystemBlocks, parseBreakdownInput, RECORD_TOOL_NAME, recordAdBreakdownTool } from './researchPrompt';
 import { describeActivity } from './researchActivity';
+import { adRead, brandSearched, brandSettled, NO_PROGRESS, searchedBrand } from './researchProgress';
 import { getLibraryEntry, libraryKeys, putLibraryEntry, putRun } from './researchStore';
 import type {
   Candidate,
@@ -25,6 +26,7 @@ import type {
   EngineEvent,
   LibraryEntry,
   ResearchAd,
+  ResearchProgress,
   ResearchRun,
 } from './researchTypes';
 
@@ -45,6 +47,11 @@ export interface ResearchSession extends RunHolder {
   /** Every ad TrendTrack returned in this conversation, indexed by adId,
    *  collationId and key. */
   readonly seenAds: Map<string, ResearchAd>;
+  /** Ad key and adId → the brand whose search returned it, as the agent typed it.
+   *  Brands run ads from pages with other names, which she would not know. */
+  readonly adBrands: Map<string, string>;
+  /** What the current turn has done so far, for the working card. */
+  progress: ResearchProgress;
   model: string | null;
   credits: CreditReadout | null;
   /** The Reference Library's keys: read once at the start, refreshed after
@@ -124,7 +131,17 @@ export async function startSession(accessCode: string, signal?: AbortSignal): Pr
   const credits = await getTrendTrackUsage(accessCode, signal);
   const keys = await readLibraryKeys();
   const run = newRun({ creditsBefore: credits?.remaining ?? null });
-  return { conversation, tools, seenAds: new Map(), run, model: null, credits, libraryKeys: keys };
+  return {
+    conversation,
+    tools,
+    seenAds: new Map(),
+    adBrands: new Map(),
+    progress: NO_PROGRESS,
+    run,
+    model: null,
+    credits,
+    libraryKeys: keys,
+  };
 }
 
 /** After a confirm, the same conversation can go on: its next message
@@ -358,6 +375,33 @@ function rememberAds(session: ResearchSession, ads: ResearchAd[]): void {
   }
 }
 
+/** The brand she would know the ad by. */
+function brandOf(session: ResearchSession, ad: ResearchAd): string {
+  return session.adBrands.get(ad.key) ?? session.adBrands.get(ad.adId) ?? ad.brand;
+}
+
+/** The ad a scan_ad call opens, when TrendTrack returned it earlier. */
+function scannedAd(session: ResearchSession, call: ToolCall): ResearchAd | null {
+  const id = call.input.collation_id ?? call.input.ad_identifier;
+  return typeof id === 'string' ? findAd(session.seenAds, id) : null;
+}
+
+/** Counts a finished TrendTrack call for the working card. */
+function noteProgress(session: ResearchSession, call: ToolCall, ads: ResearchAd[], emit: (e: EngineEvent) => void): void {
+  const before = session.progress;
+  if (call.name === 'search_ads') {
+    const brand = searchedBrand(call.input);
+    if (brand) {
+      for (const ad of ads) session.adBrands.set(ad.key, brand).set(ad.adId, brand);
+      session.progress = brandSearched(before, brand);
+    }
+  } else if (call.name === 'scan_ad') {
+    const ad = scannedAd(session, call);
+    if (ad) session.progress = adRead(before, ad, brandOf(session, ad));
+  }
+  if (session.progress !== before) emit({ type: 'progress', progress: session.progress });
+}
+
 async function runRecordTool(
   session: ResearchSession,
   call: ToolCall,
@@ -408,6 +452,10 @@ async function runRecordTool(
   }
   session.run = { ...session.run, candidates };
   emit({ type: 'candidate', candidate });
+  if (candidate.ad) {
+    session.progress = brandSettled(session.progress, brandOf(session, candidate.ad));
+    emit({ type: 'progress', progress: session.progress });
+  }
 
   try {
     await saveRun(session);
@@ -460,7 +508,9 @@ async function runTrendTrackTool(
     return { content: content || `TrendTrack returned an error for ${call.name} with no details.`, isError: true };
   }
 
-  rememberAds(session, extractAds(call.name, result.structured, result.text));
+  const ads = extractAds(call.name, result.structured, result.text);
+  rememberAds(session, ads);
+  noteProgress(session, call, ads, emit);
   return { content: content || `TrendTrack returned an empty result for ${call.name}.` };
 }
 
@@ -492,10 +542,18 @@ export async function sendMessage(
     emit({ type: 'notice', text: `The conversation could not be saved in this browser: ${message(err)}` });
   }
 
+  session.progress = NO_PROGRESS;
+  emit({ type: 'progress', progress: session.progress });
+
   const summaries = new Map<string, string>();
+  // One reply often writes up every reference, which takes minutes, and its
+  // calls only run when it is complete. So each breakdown goes on screen as
+  // soon as it is written; its outcome waits here until the call's turn comes
+  // and the agent gets the same answer as before.
+  const recorded = new Map<string, Promise<ToolOutcome>>();
   const executeTool = (call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> =>
     call.name === RECORD_TOOL_NAME
-      ? runRecordTool(session, call, emit)
+      ? (recorded.get(call.id) ?? runRecordTool(session, call, emit))
       : runTrendTrackTool(session, call, opts.accessCode, signal, emit);
 
   const result = await runAgentTurn(session.conversation, text, {
@@ -505,10 +563,27 @@ export async function sendMessage(
     callbacks: {
       onTextDelta: (delta) => emit({ type: 'text-delta', delta }),
       onAssistantText: (full) => emit({ type: 'assistant-text', text: full }),
-      onToolStart: (call) => {
+      onToolWriting: (name) => {
+        if (name === RECORD_TOOL_NAME) emit({ type: 'writing' });
+      },
+      onToolWritten: (call) => {
+        // An ad TrendTrack has not returned yet may still come from a call
+        // earlier in this reply: that breakdown waits for its turn.
+        if (call.name !== RECORD_TOOL_NAME || !findAd(session.seenAds, String(call.input.ad_id ?? ''))) return;
+        recorded.set(call.id, runRecordTool(session, call, emit));
+      },
+      onToolStart: (call, { index, total }) => {
         const summary = summarizeToolCall(call.name, call.input);
         summaries.set(call.id, summary);
-        emit({ type: 'tool-start', name: call.name, summary, activity: describeActivity(call.name, call.input) });
+        let activity: string | null = null;
+        if (call.name !== RECORD_TOOL_NAME) {
+          const ad = call.name === 'scan_ad' ? scannedAd(session, call) : null;
+          const line = describeActivity(call.name, call.input, ad ? brandOf(session, ad) : null);
+          activity = total > 1 ? `${line} (${index} of ${total})` : line;
+        } else if (!recorded.has(call.id)) {
+          activity = describeActivity(call.name, call.input);
+        }
+        emit({ type: 'tool-start', name: call.name, summary, activity });
       },
       onToolEnd: (call, outcome, ms) => {
         const summary = summaries.get(call.id) ?? summarizeToolCall(call.name, call.input);

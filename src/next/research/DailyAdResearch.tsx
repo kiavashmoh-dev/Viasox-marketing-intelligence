@@ -421,7 +421,14 @@ export default function DailyAdResearch({ apiKey, accessCode, onBack, onOpenLibr
 
           <div className="mt-6 space-y-5">
             {(running || awaiting) && (
-              <WorkingPanel activity={snap.activity} log={snap.activityLog} found={candidates.length} onCancel={cancel} />
+              <WorkingPanel
+                activity={snap.activity}
+                log={snap.activityLog}
+                found={candidates.length}
+                startedAt={running ? snap.turnStartedAt : null}
+                progress={snap.progress}
+                onCancel={cancel}
+              />
             )}
 
             {!running && !awaiting && hasRequest && <ActivityLog log={snap.activityLog} />}

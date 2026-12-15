@@ -31,13 +31,16 @@ import {
   startSession,
 } from './researchEngine';
 import type { ResearchSession, RunHolder } from './researchEngine';
-import { THINKING } from './researchActivity';
+import { describeActivity, THINKING } from './researchActivity';
+import { NO_PROGRESS } from './researchProgress';
+import { RECORD_TOOL_NAME } from './researchPrompt';
 import { newestOpenRun } from './researchStore';
 import { buildSampleCandidates } from './sampleData';
 import type {
   Candidate,
   CreditReadout,
   EngineEvent,
+  ResearchProgress,
   ResearchRun,
   ReviewBucket,
   RunStatus,
@@ -68,14 +71,18 @@ export interface ResearchSnapshot {
   lastConfirm: { kept: number; discarded: number; sample: boolean } | null;
   /** The current status line; null when idle. */
   activity: string | null;
-  /** The status lines of the current turn, in order (at most 200). */
+  /** The status lines of the current turn, in order (at most 500). */
   activityLog: string[];
+  /** When the current turn was sent; null before the first one. */
+  turnStartedAt: number | null;
+  /** What the current turn has done so far. */
+  progress: ResearchProgress;
   error: string | null;
 }
 
 /** Streaming text reaches the screen at most this often. */
 const STREAM_FLUSH_MS = 50;
-const ACTIVITY_LOG_MAX = 200;
+const ACTIVITY_LOG_MAX = 500;
 const CANCELLED = 'Request was cancelled.';
 
 const INITIAL: ResearchSnapshot = {
@@ -91,6 +98,8 @@ const INITIAL: ResearchSnapshot = {
   lastConfirm: null,
   activity: null,
   activityLog: [],
+  turnStartedAt: null,
+  progress: NO_PROGRESS,
   error: null,
 };
 
@@ -328,6 +337,7 @@ export async function send(text: string, opts: { apiKey: string; accessCode: str
     lastConfirm: null,
     activity: THINKING,
     activityLog: [THINKING],
+    turnStartedAt: Date.now(),
     transcript: [...snapshot.transcript, { kind: 'user', text: trimmed, at: Date.now() }],
   });
   // The engine saves the run at the start of the turn: give it the user line.
@@ -348,7 +358,7 @@ export async function send(text: string, opts: { apiKey: string; accessCode: str
         break;
       case 'tool-start':
         dropStream();
-        setActivity(event.activity);
+        if (event.activity) setActivity(event.activity);
         openToolIndex = snapshot.transcript.length;
         appendEntry({ kind: 'tool', name: event.name, summary: event.summary, ok: true, ms: null, at: Date.now() });
         break;
@@ -366,9 +376,20 @@ export async function send(text: string, opts: { apiKey: string; accessCode: str
         thinkSoon(gen);
         break;
       }
-      case 'candidate':
+      case 'writing':
+        // Not a step of its own: the log gets the reference's name once it is written.
+        clearThinkingTimer();
+        set({ activity: `Writing up reference ${snapshot.candidates.length + 1}` });
+        break;
+      case 'candidate': {
         // The engine has already put it in the run.
+        const { brand, label } = event.candidate.breakdown;
         syncRun();
+        setActivity(describeActivity(RECORD_TOOL_NAME, { brand, label }));
+        break;
+      }
+      case 'progress':
+        set({ progress: event.progress });
         break;
       case 'model':
         set({ model: event.model });
@@ -393,7 +414,9 @@ export async function send(text: string, opts: { apiKey: string; accessCode: str
       onEvent,
       // The failed attempt's text will stream again.
       onRetry: () => {
-        if (gen === generation) dropStream();
+        if (gen !== generation) return;
+        dropStream();
+        setActivity(THINKING);
       },
     });
     if (gen === generation) {
