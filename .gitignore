@@ -37,3 +37,8 @@ v2-prompt-snapshot.txt
 local-engine/fixtures/briefs/SOX-*/
 local-engine/fixtures/reviews/SOX-*
 local-engine/fixtures/docx/
+
+# Finder / iCloud conflict copies ("name 2.ext", "name 3.ext"). Fourteen of them were committed
+# by a broad add in 1b3689a. The rule keeps a copy out of git; it does not stop one appearing on
+# disk, and tsc, the boundary check and eslint still read a copy that sits in src/.
+* [2-9].*
