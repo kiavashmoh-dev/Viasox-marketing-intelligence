@@ -8,8 +8,9 @@ import { err } from './http.mjs';
 import { newId, readJsonFile, writeJsonFile, withLock, nowIso } from './store.mjs';
 import { logFor } from './events.mjs';
 import { split, fill, dataBlock } from './prompts.mjs';
-import { FORMATS, isFormat, skillFor, ruleFiles } from './formats.mjs';
+import { FORMATS, isFormat, skillFor, ruleFiles, quotedRuleFiles } from './formats.mjs';
 import { parseAnswer } from './engine/index.mjs';
+import { reopenUndone, latestReviewOf } from './reviews.mjs'; // circular on purpose: used only inside calls
 
 const FIELD_OF_TARGET = { line: 'line', visual: 'shot', overlay: 'overlay' };
 const SHORT = 4000;
@@ -38,12 +39,20 @@ export function remember(ctx, id, brief, extra = {}) {
     name: brief.name ?? prev.name,
     formatId: brief.formatId ?? prev.formatId ?? null,
     product: brief.product ?? prev.product ?? '',
-    updatedAt: nowIso(),
+    // Only a change moves updatedAt (an open, an export or a review start does not): the caller passes
+    // extra.updatedAt for a change; a brief just made takes the program's own time.
+    // Always UTC ("…Z"): GET /briefs sorts these as text, and the program's own time carries an offset.
+    updatedAt: utcIso(extra.updatedAt || prev.updatedAt || brief.updatedAt),
     words: brief.facts?.words ?? prev.words ?? null,
     runtime: brief.facts?.runtime ?? prev.runtime ?? null,
   };
   writeJsonFile(path.join(dir, 'meta.json'), meta);
   return meta;
+}
+
+function utcIso(t) {
+  const d = t ? new Date(t) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toISOString() : nowIso();
 }
 
 function shape(id, brief) { return { ...brief, id }; }
@@ -70,7 +79,7 @@ async function applyOps(ctx, id, ops) {
   const dir = exists(ctx, id);
   const before = await py(ctx.cfg, ['open', '--brief', dir]).catch(() => null);
   const r = await py(ctx.cfg, ['apply', '--brief', dir, '--ops', '-'], JSON.stringify(ops));
-  remember(ctx, id, r.brief);
+  remember(ctx, id, r.brief, { updatedAt: nowIso() });
   let changed = Array.isArray(r.changed) ? r.changed : null;
   if (!changed) {
     const old = new Set((before?.brief?.rows || []).map((x) => x.id));
@@ -80,15 +89,23 @@ async function applyOps(ctx, id, ops) {
   return { brief: shape(id, r.brief), changed };
 }
 
+// The cells a change may touch. A row's label is the brief's own (numbering, kind, references): never
+// set from outside, so a 'label' field is refused instead of being passed on.
+export const EDIT_FIELDS = ['shot', 'line', 'overlay'];
+const badField = (f) => err(400, 'bad_field', `A change can set only these cells: ${EDIT_FIELDS.join(', ')}. "${String(f).slice(0, 40)}" is not one of them.`);
+
 function checkOp(body) {
   const op = body.op;
   if (op === 'edit') {
-    if (typeof body.rowId !== 'string' || !['label', 'shot', 'line', 'overlay'].includes(body.field) || typeof body.value !== 'string') throw err(400, 'bad_op', 'An edit needs a row, a cell (shot, line or overlay) and the new text.');
+    if (body.field != null && !EDIT_FIELDS.includes(body.field)) throw badField(body.field);
+    if ('label' in body) throw badField('label');
+    if (typeof body.rowId !== 'string' || typeof body.field !== 'string' || typeof body.value !== 'string') throw err(400, 'bad_op', 'An edit needs a row, a cell (shot, line or overlay) and the new text.');
     if (body.value.length > SHORT * 5) throw err(413, 'too_large', 'That text is too long for one cell.');
     return { op, rowId: body.rowId, field: body.field, value: body.value };
   }
   if (op === 'insert') {
     const row = body.row || {};
+    for (const k of Object.keys(row)) if (!EDIT_FIELDS.includes(k) && k !== 'labelHint') throw badField(k);
     for (const k of ['shot', 'line', 'overlay', 'labelHint']) if (row[k] != null && typeof row[k] !== 'string') throw err(400, 'bad_op', 'A new row\'s cells must be text.');
     if (body.afterRowId != null && typeof body.afterRowId !== 'string') throw err(400, 'bad_op', 'Say which row the new one follows.');
     return { op, afterRowId: body.afterRowId ?? null, row: { shot: row.shot || '', line: row.line || '', overlay: row.overlay || '', ...(row.labelHint ? { labelHint: row.labelHint } : {}) } };
@@ -107,8 +124,12 @@ export async function briefOps(ctx, id, body) {
       const dir = ctx.ws.briefDir(id);
       const r = await py(ctx.cfg, ['undo', '--brief', dir]);
       const b = r.brief || (await py(ctx.cfg, ['open', '--brief', dir])).brief;
-      remember(ctx, id, b);
-      return { brief: shape(id, b) };
+      remember(ctx, id, b, { updatedAt: nowIso() });
+      // Suggestions whose accepted change was just undone go back to open; the answer carries the
+      // brief's latest review (when it has one) so the editor shows the corrected states at once.
+      const reopened = reopenUndone(ctx, id, Number(b.version));
+      const review = latestReviewOf(ctx, id);
+      return { brief: shape(id, b), ...(review ? { review } : {}), ...(reopened.length ? { reopened } : {}) };
     }
     const op = checkOp(body);
     const out = await applyOps(ctx, id, [op]);
@@ -125,19 +146,35 @@ function primeText(ctx, id, meta) {
   const skill = skillFor(ctx.cfg, formatId);
   const skillDir = path.join(ctx.cfg.skillsDir, skill);
   const promo = /sale|promo|black friday|cyber monday|prime day|we made too much/i.test(`${meta.name} ${meta.campaign || ''}`);
-  const files = ruleFiles(formatId, { promo }).filter((f) => fs.existsSync(path.join(skillDir, f)));
+  // The short must-read files go in as text, read from the installed skill now; the rest are named.
+  const quoted = quotedRuleFiles(formatId, { promo });
+  const quotedRules = quoted.map((f) => {
+    const p = path.join(skillDir, f);
+    let text = null;
+    try { text = fs.readFileSync(p, 'utf8').trim(); } catch { /* missing: said below */ }
+    return text == null
+      ? `(The file \`${p}\` is not in the installed skill; go on without it.)`
+      : `<<<FILE ${p}>>>\n${text}\n<<<END FILE ${f}>>>`;
+  }).join('\n\n');
+  const onNeed = ruleFiles(formatId, { promo }).filter((f) => !quoted.includes(f) && fs.existsSync(path.join(skillDir, f)));
   const [prime] = split('regen.md');
   return fill(prime, {
     formatLabel: FORMATS[formatId], skill, skillDir,
-    ruleFiles: files.map((f, i) => `${i + 1}. \`${path.join(skillDir, f)}\``).join('\n'),
+    quotedRules,
+    onNeedFiles: onNeed.map((f) => `- \`${path.join(skillDir, f)}\``).join('\n') || '- (none)',
     briefDir: ctx.ws.briefDir(id),
   });
 }
 
+// Raised when the first prompt changes: a session primed with an older one is not resumed (since 2:
+// the product truth and the format's line rules are quoted into it).
+const PRIME_VERSION = 2;
+
 // Runs one call in the brief's engine session: primes it the first time, resumes it after.
 async function sessionCall(ctx, id, perCall, purpose, hint) {
   const meta = metaOf(ctx, id) || {};
-  const st = engineState(ctx, id);
+  const saved = engineState(ctx, id);
+  const st = saved.primeVersion === PRIME_VERSION ? saved : { ...saved, sessionId: null };
   const run = (resume) => ctx.engine.run({
     cwd: ctx.ws.briefDir(id),
     prompt: resume ? perCall : `${primeText(ctx, id, meta)}\n${perCall}`,
@@ -150,7 +187,7 @@ async function sessionCall(ctx, id, perCall, purpose, hint) {
   let r = await run(st.sessionId);
   if (!r.ok && st.sessionId && !r.cancelled) r = await run(null); // the old session may be gone: prime a new one
   if (!r.ok) throw err(502, 'engine', r.error || 'The engine could not write this.');
-  if (r.sessionId && r.sessionId !== st.sessionId) saveEngineState(ctx, id, { ...st, sessionId: r.sessionId, primedAt: nowIso() });
+  if (r.sessionId && r.sessionId !== st.sessionId) saveEngineState(ctx, id, { ...st, sessionId: r.sessionId, primedAt: nowIso(), primeVersion: PRIME_VERSION });
   const ans = parseAnswer(r.resultText);
   if (!ans) throw err(502, 'engine_answer', 'The engine\'s answer could not be read. Try again.');
   return ans;

@@ -55,6 +55,7 @@
       "Workflow",
       "Task",
       "TodoWrite",
+      "WebSearch",
       "Bash(python3 *)",
       "Bash(/usr/bin/python3 *)",
       "Bash(node *)",
@@ -98,6 +99,7 @@
       "Workflow",
       "Task",
       "TodoWrite",
+      "WebSearch",
       "Bash(python3 *)",
       "Bash(/usr/bin/python3 *)",
       "Bash(ls *)",
@@ -120,6 +122,7 @@
       "Read"
     ]
   },
+  "_toolsNote": "WebSearch is in the batch and review lists on purpose: the skills check medical sources and claims on the web. Opening arbitrary pages (WebFetch) is left out of unattended runs.",
   "denyTools": [
     "Edit(~/.claude/skills/**)",
     "Write(~/.claude/skills/**)",

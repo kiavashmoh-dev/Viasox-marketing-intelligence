@@ -106,14 +106,16 @@ export default function InlineText({
 
   const save = async (refocus: boolean) => {
     if (saving) return;
+    // A box left with only spaces is empty (shown as empty, so saved as empty).
+    const out = text.trim() ? text : '';
     // Nothing of hers to send: unchanged, or already what the engine has.
-    if (text === value || text === base) {
+    if (out === value || out === base || (!out && !value.trim())) {
       close(refocus);
       return;
     }
     setSaving(true);
     setFailure(null);
-    const r = await onSave(text);
+    const r = await onSave(out);
     // Saved: her words are the engine's now, even if this box has gone meanwhile.
     if (r.ok) setDraft(draftKey, null);
     if (!live.current) return;

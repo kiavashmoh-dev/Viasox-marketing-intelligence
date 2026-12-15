@@ -427,8 +427,18 @@ export interface Review {
   reportMarkdown?: string;
 }
 
-/** POST /reviews/:id/suggestions/:sid */
-export type SuggestionAction = { action: 'accept'; instruction?: string } | { action: 'dismiss' };
+/** POST /reviews/:id/suggestions/:sid. 'reopen' puts a dismissed suggestion back to open (an accepted
+ *  one is reopened by undoing its change; the engine answers 409 'accepted' otherwise). */
+export type SuggestionAction = { action: 'accept'; instruction?: string } | { action: 'dismiss' } | { action: 'reopen' };
+
+/** POST /briefs/:id/ops {op:'undo'}: the brief after the undo, plus the brief's latest review (when it
+ *  has one) with every suggestion whose accepted change was undone back to 'open'. */
+export interface UndoResult {
+  brief: Brief;
+  review: Review | null;
+  /** The suggestions the undo reopened. */
+  reopened: { reviewId: string; suggestionId: string }[];
+}
 
 export interface SuggestionResult {
   brief: Brief;

@@ -26,7 +26,7 @@ import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD, ERROR_BOX, FOCUS, PAGE } f
 import { clearNotice, exportDocx, loadBrief, undo, useBriefState } from './briefStore';
 import { usingStandIn } from './editorClient';
 import { formatAndProduct, labelKey } from './editorFormat';
-import { loadReview, useReviewState } from './reviewStore';
+import { loadReview, reloadReview, reviewsOfBrief, useReviewState } from './reviewStore';
 import type { SuggestionFilter } from './reviewView';
 import { placeSuggestions } from './reviewView';
 import { setLinkedRow } from './rowLink';
@@ -173,6 +173,11 @@ export default function BriefEditor({ briefId, mode, reviewId, onBack, onSendToR
     },
     [placement, jump],
   );
+  // An undo can take back an accepted suggestion: read the review again so its card shows open.
+  const undoAndReread = async () => {
+    await undo(briefId);
+    for (const rid of new Set([...(reviewId ? [reviewId] : []), ...reviewsOfBrief(briefId)])) void reloadReview(rid);
+  };
   const goBack = () => {
     if (!backTo) return;
     backTo.el.scrollTo({ top: backTo.top, behavior: 'auto' });
@@ -244,7 +249,7 @@ export default function BriefEditor({ briefId, mode, reviewId, onBack, onSendToR
           )}
           <button
             type="button"
-            onClick={() => void undo(briefId)}
+            onClick={() => void undoAndReread()}
             disabled={!brief.canUndo || state.undoing}
             title={brief.canUndo ? 'Undo the last change' : 'Nothing to undo'}
             className={BTN_SECONDARY}

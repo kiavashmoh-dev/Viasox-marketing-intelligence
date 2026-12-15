@@ -10,7 +10,7 @@ import type { ReactNode } from 'react';
 import type { Brief, Review, ReviewSuggestion } from '../../engine/engineTypes';
 import { RANK_WORDS, plural, sourceWords } from '../editorFormat';
 import type { RankFilter, ReviewPlacement, SuggestionFilter } from '../reviewView';
-import { firstThings } from '../reviewView';
+import { firstThings, setKey } from '../reviewView';
 import type { SuggestionWork } from '../reviewStore';
 import SuggestionCard from './SuggestionCard';
 import { RANK_TONE } from './editorTones';
@@ -202,6 +202,7 @@ export default function ReviewHeader({ review, brief, placement, filter, onFilte
                   work={work[s.id] ?? null}
                   expanded={expanded.has(s.id)}
                   onToggle={onToggle}
+                  set={placement.sets.get(setKey(s))}
                 />
               ))}
             </div>

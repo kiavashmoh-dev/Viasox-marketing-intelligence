@@ -150,13 +150,23 @@ export async function actOnSuggestion(ctx, id, sid, body) {
   if (!sug) throw err(404, 'not_found', 'No such suggestion.');
   const action = body.action;
   const bdir = ctx.ws.briefDir(briefId);
-  const setState = (state) => { const s = stateOf(dir); s.suggestionStates = { ...(s.suggestionStates || {}), [sid]: state }; saveState(dir, s); return { ...sug, state }; };
+  // step: the brief's version after the change an accept made (its undo step); an undo back past it reopens it.
+  const setState = (state, step) => {
+    const s = stateOf(dir);
+    s.suggestionStates = { ...(s.suggestionStates || {}), [sid]: state };
+    const steps = { ...(s.suggestionSteps || {}) };
+    if (state === 'accepted' && Number.isFinite(step)) steps[sid] = step; else delete steps[sid];
+    s.suggestionSteps = steps;
+    saveState(dir, s);
+    return { ...sug, state };
+  };
 
-  if (action === 'dismiss') {
+  if (action === 'dismiss' || action === 'reopen') {
+    if (action === 'reopen' && sug.state === 'accepted') throw err(409, 'accepted', 'That suggestion is applied. Undo the change to reopen it.');
     const b = await py(ctx.cfg, ['open', '--brief', bdir]);
-    return { brief: { ...b.brief, id: briefId }, suggestion: setState('dismissed') };
+    return { brief: { ...b.brief, id: briefId }, suggestion: setState(action === 'dismiss' ? 'dismissed' : 'open') };
   }
-  if (action !== 'accept') throw err(400, 'bad_action', 'Choose accept or dismiss.');
+  if (action !== 'accept') throw err(400, 'bad_action', 'Choose accept, dismiss or reopen.');
   if (sug.state === 'accepted') throw err(409, 'already', 'That suggestion is already accepted.');
   const anchor = sug.kind === 'add-row' ? (sug.afterRowId || sug.rowId) : sug.rowId;
   if (!anchor) throw err(409, 'advice_only', 'This suggestion is about a place outside the script table, so it cannot be applied here.');
@@ -168,8 +178,8 @@ export async function actOnSuggestion(ctx, id, sid, body) {
     if (sug.applicable === false || sug.canAccept === false) throw err(409, 'not_found_in_row', 'The words this suggestion changes are no longer in the row. Accept it with a note instead.');
     return withLock(`brief:${briefId}`, async () => {
       const r = await py(ctx.cfg, ['apply-suggestion', '--brief', bdir, '--suggestion', JSON.stringify(sug)]);
-      remember(ctx, briefId, r.brief);
-      return { brief: { ...r.brief, id: briefId }, suggestion: setState('accepted'), ...(r.changed ? { changed: r.changed } : {}) };
+      remember(ctx, briefId, r.brief, { updatedAt: nowIso() });
+      return { brief: { ...r.brief, id: briefId }, suggestion: setState('accepted', r.brief?.version), ...(r.changed ? { changed: r.changed } : {}) };
     });
   }
 
@@ -178,8 +188,8 @@ export async function actOnSuggestion(ctx, id, sid, body) {
     const out = await withLock(`brief:${briefId}`, async () => {
       const text = await rewriteFromSuggestion(ctx, briefId, sug, instruction);
       const r = await py(ctx.cfg, ['apply-suggestion', '--brief', bdir, '--suggestion', JSON.stringify(sug), '--text', text]);
-      remember(ctx, briefId, r.brief);
-      return { brief: { ...r.brief, id: briefId }, suggestion: setState('accepted'), ...(r.changed ? { changed: r.changed } : {}) };
+      remember(ctx, briefId, r.brief, { updatedAt: nowIso() });
+      return { brief: { ...r.brief, id: briefId }, suggestion: setState('accepted', r.brief?.version), ...(r.changed ? { changed: r.changed } : {}) };
     });
     events.emit('working', { rowId: anchor, target: 'suggestion', suggestionId: sid, state: 'done' });
     return out;
@@ -187,6 +197,39 @@ export async function actOnSuggestion(ctx, id, sid, body) {
     events.emit('working', { rowId: anchor, target: 'suggestion', suggestionId: sid, state: 'failed', message: e.message });
     throw e;
   }
+}
+
+// After an undo of the brief: every suggestion (in any of the brief's reviews) whose accept made a step
+// that is now undone goes back to open. `version` is the brief's version after the undo; an accept
+// recorded step v (the version its change made), so v > version means that change is gone. Several
+// steps undone at once reopen all of theirs. -> [{reviewId, suggestionId}]
+export function reopenUndone(ctx, briefId, version) {
+  const out = [];
+  if (!Number.isFinite(version)) return out;
+  const root = path.join(ctx.ws.briefDir(briefId), 'review');
+  if (!fs.existsSync(root)) return out;
+  for (const rid of fs.readdirSync(root)) {
+    if (!/^rv_[a-z0-9]{12}$/.test(rid)) continue;
+    const dir = ctx.ws.reviewDir(briefId, rid);
+    const s = stateOf(dir);
+    const steps = s.suggestionSteps || {};
+    let touched = false;
+    for (const [sid, step] of Object.entries(steps)) {
+      if (step > version && (s.suggestionStates || {})[sid] === 'accepted') {
+        s.suggestionStates[sid] = 'open'; delete steps[sid]; touched = true;
+        out.push({ reviewId: rid, suggestionId: sid });
+      }
+    }
+    if (touched) { s.suggestionSteps = steps; saveState(dir, s); }
+  }
+  return out;
+}
+
+// The brief's latest review as GET /reviews/:id gives it, or null (used by the undo answer).
+export function latestReviewOf(ctx, briefId) {
+  const rid = metaOf(ctx, briefId)?.reviewId;
+  if (!rid) return null;
+  try { return view(ctx, rid); } catch { return null; }
 }
 
 export function cancelReview(ctx, id) {

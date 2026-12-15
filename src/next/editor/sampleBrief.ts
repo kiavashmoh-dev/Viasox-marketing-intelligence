@@ -397,8 +397,9 @@ export function createSampleClient(): EditorClient {
       guard();
       const sug = suggestions.find((s) => s.id === sid);
       if (!sug) throw new EngineError('not_found', 'No such suggestion.');
-      if (action.action === 'dismiss') {
-        const next = { ...sug, state: 'dismissed' as const };
+      if (action.action === 'dismiss' || action.action === 'reopen') {
+        if (action.action === 'reopen' && sug.state === 'accepted') throw new EngineError('bad_request', 'That suggestion is applied. Undo the change to reopen it.');
+        const next = { ...sug, state: action.action === 'dismiss' ? ('dismissed' as const) : ('open' as const) };
         suggestions = suggestions.map((s) => (s.id === sid ? next : s));
         return { brief: current(), suggestion: next, changed: [] };
       }

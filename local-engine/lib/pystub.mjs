@@ -47,6 +47,7 @@ function view(dir) {
     facts: { words, runtime: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`, clips: ed.rows.length },
     warnings: [{ text: 'Development stand-in: word count and runtime are rough; checks were not run.' }],
     canUndo: (ed.version || 0) > 0,
+    version: ed.version || 0,
   };
 }
 
@@ -71,7 +72,7 @@ function applyOps(dir, ops) {
     if (op.op === 'edit') {
       const r = ed.rows.find((x) => x.id === op.rowId);
       if (!r) return { ok: false, error: { message: 'That row is no longer in the brief.' } };
-      if (!['shot', 'line', 'overlay', 'label'].includes(op.field)) return { ok: false, error: { message: 'That cell cannot be edited.' } };
+      if (!['shot', 'line', 'overlay'].includes(op.field)) return { ok: false, error: { message: 'That cell cannot be edited.' } };
       r[op.field] = String(op.value ?? '');
     } else if (op.op === 'insert') {
       const i = ed.rows.findIndex((x) => x.id === op.afterRowId);

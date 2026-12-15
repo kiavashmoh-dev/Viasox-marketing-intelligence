@@ -17,6 +17,7 @@ import type { RowState } from '../briefStore';
 import { afterKey, clearRowError, deleteRow, draftKey, editCell, getDraft, insertRow, regen, setDraft } from '../briefStore';
 import { isBandRow, labelKey, labelNote } from '../editorFormat';
 import type { PlacedSuggestion, ReviewPlacement } from '../reviewView';
+import { setKey } from '../reviewView';
 import type { SuggestionWork } from '../reviewStore';
 import { releaseLinkedRow, setLinkedRow, useIsLinked } from '../rowLink';
 import InlineText from './InlineText';
@@ -329,6 +330,7 @@ function Cards({ list, review, row }: { list: PlacedSuggestion[]; review: NonNul
               expanded={review.expanded.has(s.id)}
               onToggle={review.onToggle}
               onShowRow={review.onShowRow}
+              set={review.placement.sets.get(setKey(s))}
             />
           ))}
         </div>

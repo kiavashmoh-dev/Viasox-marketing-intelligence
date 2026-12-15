@@ -5,17 +5,19 @@
  * then the body, the offer and the call to action as the engine gives them.
  *
  * Clicking a line types into its row's SCRIPT LINE cell (the same row the
- * table shows, so the table changes with it). The small row name beside a
+ * table shows, so the table changes with it). In a drama the box holds only
+ * the words; saving keeps the row's speaker (scriptLine.ts). The small row name beside a
  * line shows the row in the table. Hovering or focusing a line lights up its
  * row.
  */
 
 import { memo, useMemo } from 'react';
 import type { Brief } from '../../engine/engineTypes';
-import type { RowState } from '../briefStore';
+import type { ActionResult, RowState } from '../briefStore';
 import { draftKey, editCell } from '../briefStore';
 import type { ScriptItem } from '../editorFormat';
 import { isDrama, labelKey, scriptLayout } from '../editorFormat';
+import { joinScriptLine, scriptBoxText } from '../scriptLine';
 import { releaseLinkedRow, setLinkedRow, useIsLinked } from '../rowLink';
 import InlineText from './InlineText';
 import RowStatus from './RowStatus';
@@ -53,6 +55,12 @@ const ScriptLineView = memo(function ScriptLineView({
   const flashRef = useFlash<HTMLDivElement>(`line:${row.id}`, flashToken);
   const busy = state && state.phase !== 'error' && state.work !== 'edit' && state.work !== 'insert';
   const key = labelKey(row.label);
+  // A drama's box holds only the words (the speaker has its own column): saving puts the speaker back.
+  const saveLine = (text: string): Promise<ActionResult> => {
+    const line = drama ? joinScriptLine(row.line, text) : text;
+    if (line === row.line) return Promise.resolve({ ok: true });
+    return editCell(briefId, row.id, 'line', line);
+  };
 
   return (
     <>
@@ -93,10 +101,10 @@ const ScriptLineView = memo(function ScriptLineView({
         )}
         <div className={`min-w-0 ${busy ? 'opacity-50' : ''}`}>
           <InlineText
-            value={row.line}
+            value={drama ? scriptBoxText(row.line) : row.line}
             draftKey={draftKey(briefId, row.id, 'line', 'script')}
-            label={`Script line, ${key}`}
-            onSave={(text) => editCell(briefId, row.id, 'line', text)}
+            label={drama && item.speaker ? `Script line, ${key}, ${item.speaker}` : `Script line, ${key}`}
+            onSave={(text) => saveLine(text)}
             onOpen={() => onOpenLine(row.id)}
             disabled={Boolean(busy)}
             textClass="font-display text-[16px] leading-[1.55] text-slate-800"

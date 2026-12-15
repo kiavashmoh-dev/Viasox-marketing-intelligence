@@ -12,8 +12,9 @@ import type { BriefRow, ReviewSuggestion } from '../../engine/engineTypes';
 import type { SuggestionMode } from '../editorFormat';
 import { FIELD_WORDS, KIND_WORDS, RANK_WORDS, labelKey, sourceWords, suggestionField, wordDiff } from '../editorFormat';
 import type { SuggestionWork } from '../reviewStore';
-import { acceptSuggestion, acceptWithNote, clearSuggestionError, dismissSuggestion, writeSuggestion } from '../reviewStore';
+import { acceptSet, acceptSuggestion, acceptWithNote, clearSuggestionError, dismissSuggestion, reopenSuggestion, writeSuggestion } from '../reviewStore';
 import { draftKey, setDraft } from '../briefStore';
+import type { SuggestionSet } from '../reviewView';
 import { InstructionBox } from './ActionBox';
 import { cardDomId } from './editorDom';
 import { RANK_TONE } from './editorTones';
@@ -32,6 +33,8 @@ interface Props {
   onToggle: (sid: string) => void;
   /** Scrolls to its row. */
   onShowRow?: (rowId: string) => void;
+  /** The set it belongs to, when the review sent it with others under one finding. */
+  set?: SuggestionSet;
 }
 
 function Diff({ before, after }: { before: string; after: string }) {
@@ -138,7 +141,7 @@ function workWords(w: SuggestionWork): string {
   return 'The engine is writing it';
 }
 
-function SuggestionCard({ reviewId, s, mode, row, work, expanded, onToggle, onShowRow }: Props) {
+function SuggestionCard({ reviewId, s, mode, row, work, expanded, onToggle, onShowRow, set }: Props) {
   const [noting, setNoting] = useState(false);
   const noteButton = useRef<HTMLButtonElement | null>(null);
   const closeNote = () => {
@@ -150,6 +153,8 @@ function SuggestionCard({ reviewId, s, mode, row, work, expanded, onToggle, onSh
   const noteKey = draftKey(reviewId, 'note', s.id);
   const busy = work !== null && work.phase !== 'error';
   const where = s.kind === 'add-row' ? s.afterRowId : s.rowId;
+  // "Accept the set" sits on the set's first open card, when at least two of it can be applied as written.
+  const showSetButton = Boolean(set && set.firstShownId === s.id && set.acceptable >= 2);
 
   if (done && !expanded) {
     return (
@@ -189,6 +194,11 @@ function SuggestionCard({ reviewId, s, mode, row, work, expanded, onToggle, onSh
         )}
       </header>
       {s.title && <h4 className="mt-1.5 text-sm font-medium leading-snug text-navy">{s.title}</h4>}
+      {set && (
+        <p className="mt-1 text-xs text-slate-500">
+          Part of a set of {set.members.length}: {set.names.join(', ')}
+        </p>
+      )}
       {s.why && <p className="mt-1 text-[13px] leading-snug text-slate-600">{s.why}</p>}
       {s.feedback && (s.feedback.quote || s.feedback.ledger) && (
         <figure className="mt-2 border-l-2 border-warm-amber/50 pl-3 text-[13px] leading-snug">
@@ -225,7 +235,19 @@ function SuggestionCard({ reviewId, s, mode, row, work, expanded, onToggle, onSh
       )}
 
       {done ? (
-        <p className="mt-2 text-xs text-slate-500">{s.state === 'accepted' ? 'Accepted.' : 'Dismissed.'}</p>
+        <p className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+          {s.state === 'accepted' ? 'Accepted. Undo takes it back.' : 'Dismissed.'}
+          {s.state === 'dismissed' && (
+            <button type="button" disabled={busy} onClick={() => void reopenSuggestion(reviewId, s)} className={`${BTN_QUIET} ${FOCUS}`}>
+              Bring it back
+            </button>
+          )}
+          {work?.phase === 'error' && work.action === 'reopen' && (
+            <span className="text-[#9a3f26]" role="alert">
+              Not brought back. {work.message}
+            </span>
+          )}
+        </p>
       ) : busy ? (
         <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs text-slate-500" role="status">
           <span
@@ -260,9 +282,27 @@ function SuggestionCard({ reviewId, s, mode, row, work, expanded, onToggle, onSh
         </div>
       ) : (
         <div className="mt-2.5 flex flex-wrap items-center gap-3">
+          {showSetButton && set && (
+            <button
+              type="button"
+              onClick={() => void acceptSet(reviewId, s)}
+              title={
+                set.acceptable < set.open
+                  ? `Accepts the ${set.acceptable} that can be applied as written. The other ${set.open - set.acceptable} stay open.`
+                  : `Accepts all ${set.acceptable} together.`
+              }
+              className={`${BTN_PRIMARY} !px-3 !py-1.5 !text-xs`}
+            >
+              Accept the set
+            </button>
+          )}
           {mode === 'accept' && (
-            <button type="button" onClick={() => void acceptSuggestion(reviewId, s)} className={`${BTN_PRIMARY} !px-3 !py-1.5 !text-xs`}>
-              Accept
+            <button
+              type="button"
+              onClick={() => void acceptSuggestion(reviewId, s)}
+              className={showSetButton ? BTN_SECONDARY : `${BTN_PRIMARY} !px-3 !py-1.5 !text-xs`}
+            >
+              {showSetButton ? 'Accept this one' : 'Accept'}
             </button>
           )}
           {mode === 'write' && (

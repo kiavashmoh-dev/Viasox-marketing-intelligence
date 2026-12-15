@@ -35,6 +35,7 @@ import type {
   ReviewSuggestion,
   SuggestionAction,
   SuggestionResult,
+  UndoResult,
 } from './engineTypes';
 
 export interface EngineClientOptions {
@@ -436,6 +437,18 @@ export function createEngineClient({ baseUrl, token, fetchImpl }: EngineClientOp
       return unwrap<Brief>(await post(`/briefs/${seg(id)}/ops`, op, signal), 'brief');
     },
 
+    /** POST /briefs/:id/ops {op:'undo'} with the whole answer: the brief, and the brief's latest review
+     *  with the suggestions whose accepted change was undone back to open (null when it has no review). */
+    async undo(id: string, signal?: AbortSignal): Promise<UndoResult> {
+      const res = await post(`/briefs/${seg(id)}/ops`, { op: 'undo' }, signal);
+      const brief = unwrap<Brief>(res, 'brief');
+      const review = isRecord(res) && isRecord(res.review) ? (res.review as unknown as Review) : null;
+      const reopened = isRecord(res) && Array.isArray(res.reopened)
+        ? res.reopened.filter((x): x is { reviewId: string; suggestionId: string } => isRecord(x) && typeof x.reviewId === 'string' && typeof x.suggestionId === 'string')
+        : [];
+      return { brief, review, reopened };
+    },
+
     /** POST /briefs/:id/regen: the engine rewrites a line, a visual or a row, or writes a new row. */
     async regen(id: string, req: RegenRequest, signal?: AbortSignal): Promise<RegenResult> {
       const res = await post(`/briefs/${seg(id)}/regen`, req, signal, ENGINE_TIMEOUTS.long);
@@ -490,7 +503,7 @@ export function createEngineClient({ baseUrl, token, fetchImpl }: EngineClientOp
       return readEvents(`/reviews/${seg(id)}/events`, onEvent, signal, opts);
     },
 
-    /** POST /reviews/:id/suggestions/:sid: accept (with or without her note) or dismiss. */
+    /** POST /reviews/:id/suggestions/:sid: accept (with or without her note), dismiss, or reopen a dismissed one. */
     async resolveSuggestion(reviewId: string, suggestionId: string, action: SuggestionAction, signal?: AbortSignal): Promise<SuggestionResult> {
       const withNote = action.action === 'accept' && Boolean(action.instruction?.trim());
       const res = await post(

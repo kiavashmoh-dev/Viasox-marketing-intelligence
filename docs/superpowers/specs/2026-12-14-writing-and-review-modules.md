@@ -98,6 +98,8 @@ references/<refId>/           video, and the skill's prep when it has been run
 | `POST /reviews` | `{briefId, depth:'default'|'deep'}` → `{reviewId}`; runs `comprehensive-review` |
 | `GET /reviews/:id`, `GET /reviews/:id/events` | status, progress, then `{verdict, verdictWhy, counts, confirmBeforeBuild, suggestions, toRule, keptByRule, holdsUp, reportMarkdown}` |
 | `POST /reviews/:id/suggestions/:sid` | `{action:'accept'}` applies `proposed` directly; `{action:'accept', instruction}` has the engine rewrite the row from the suggestion and her instruction; `{action:'dismiss'}` → the new brief and the suggestion's state |
+| `POST /reviews/:id/suggestions/:sid` `{action:'reopen'}` (added 2026-12-15) | a dismissed suggestion back to `open` (409 `accepted` for an accepted one: undo its change instead) → the brief and the suggestion |
+| `POST /briefs/:id/ops` `{op:'undo'}` answer (added 2026-12-15) | also carries `review` (the brief's latest review, as `GET /reviews/:id`) and `reopened:[{reviewId, suggestionId}]`: an accepted suggestion whose change the undo removed is `open` again and can be accepted again (`engineClient.undo()`). Edits refuse any cell outside `shot`, `line`, `overlay` with 400 `bad_field` |
 
 Errors are `{error:{code, message}}` with a plain message she can read. Long calls (regen, accept with instruction) answer when done and also emit events; the browser shows a per-row working state.
 

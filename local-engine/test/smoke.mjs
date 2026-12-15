@@ -104,6 +104,13 @@ echo 'Background tasks still running 10m after the last turn (subagent "Plan A")
 echo '{"type":"result","subtype":"success","is_error":false,"result":"Both planners are running in the background.","session_id":"mock-1"}'
 `;
 
+// A stand-in for Claude Code in a rewrite session: answers one JSON line, keeps one session id.
+const MOCK_REGEN = `#!/bin/sh
+case "$1" in --version) echo "9.9.9 (mock claude)"; exit 0;; auth) exit 0;; esac
+echo '{"type":"system","subtype":"init","session_id":"mock-regen"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"{\\"line\\": \\"Mock rewrite.\\"}","session_id":"mock-regen"}'
+`;
+
 const assert = (c, m) => { if (!c) throw new Error(m); };
 const okStatus = (r, want = [200, 201]) => assert([].concat(want).includes(r.status), `HTTP ${r.status} ${r.json?.error ? `${r.json.error.code}: ${r.json.error.message}` : r.buf.toString().slice(0, 200)}`);
 
@@ -268,6 +275,23 @@ async function main() {
       const r = await request('POST', `/briefs/${S.brief.id}/ops`, { body: { op: 'delete', rowId: S.inserted.id } }); okStatus(r);
       assert(!r.json.brief.rows.some((x) => x.id === S.inserted.id), 'row still there');
     });
+    await step('warnings are never repeated', async () => {
+      const r = await request('GET', `/briefs/${S.brief.id}`); okStatus(r);
+      const keys = r.json.brief.warnings.map((w) => `${w.rowId}|${w.level}|${w.text}`);
+      assert(keys.length === new Set(keys).size, `repeated: ${keys.filter((k, i) => keys.indexOf(k) !== i).join(' / ')}`);
+      return `${keys.length} warnings, none twice`;
+    });
+    await step('a change to a label or another field outside shot, line, overlay is refused', async () => {
+      const lab = await request('POST', `/briefs/${S.brief.id}/ops`, { body: { op: 'edit', rowId: S.spoken.id, field: 'label', value: 'BODY 99' } });
+      assert(lab.status === 400 && lab.json.error.code === 'bad_field' && /shot, line, overlay/.test(lab.json.error.message), `field label: ${lab.status} ${JSON.stringify(lab.json)}`);
+      const extra = await request('POST', `/briefs/${S.brief.id}/ops`, { body: { op: 'edit', rowId: S.spoken.id, field: 'line', value: 'x', label: 'BODY 99' } });
+      assert(extra.status === 400 && extra.json.error.code === 'bad_field', `a label key: ${extra.status}`);
+      const ins = await request('POST', `/briefs/${S.brief.id}/ops`, { body: { op: 'insert', afterRowId: S.spoken.id, row: { shot: 'x', line: '', overlay: '', label: 'HOOK 9' } } });
+      assert(ins.status === 400 && ins.json.error.code === 'bad_field', `insert with a label: ${ins.status}`);
+      const after = (await request('GET', `/briefs/${S.brief.id}`)).json.brief.rows.find((x) => x.id === S.spoken.id);
+      assert(after.label === S.spoken.label && after.kind === S.spoken.kind, 'the row changed');
+      return lab.json.error.message;
+    });
     await step('undo', async () => {
       const r = await request('POST', `/briefs/${S.brief.id}/ops`, { body: { op: 'undo' } }); okStatus(r);
       assert(r.json.brief.rows.some((x) => x.id === S.inserted.id), 'undo did not bring the row back');
@@ -288,6 +312,19 @@ async function main() {
       assert(cd.includes(`filename="${S.brief.name}.docx"`), `Content-Disposition: ${cd}`);
       assert(r.buf[0] === 0x50 && r.buf[1] === 0x4b, 'not a zip');
       return `${cd} · ${r.buf.length} bytes`;
+    });
+    await step('an export (and an open) is not a change: updatedAt stays', async () => {
+      const at = async () => (await request('GET', '/briefs')).json.briefs.find((b) => b.id === S.brief.id).updatedAt;
+      const before = await at();
+      await new Promise((r) => setTimeout(r, 1100));
+      okStatus(await request('GET', `/briefs/${S.brief.id}/export.docx`, { raw: true }), 200);
+      okStatus(await request('GET', `/briefs/${S.brief.id}`));
+      const after = await at();
+      assert(after === before, `updatedAt moved ${before} -> ${after}`);
+      const files = fs.readdirSync(path.join(tmp, 'ws', 'briefs', S.brief.id)).filter((f) => f.endsWith('.docx'));
+      if (process.env.VX_PY_STUB !== '1') assert(files.includes(`${S.brief.name}.docx`), `the saved copy is not in the brief folder: ${files}`);
+      S.updatedAt = before;
+      return `${before}; saved ${files.join(', ')}`;
     });
     await step('start a review and wait for it', async () => {
       const r = await request('POST', '/reviews', { body: { briefId: S.brief.id, depth: 'default' } }); okStatus(r);
@@ -312,7 +349,22 @@ async function main() {
       const r = await request('POST', `/reviews/${S.reviewId}/suggestions/${s.id}`, { body: { action: 'accept' } }); okStatus(r);
       assert(r.json.suggestion.state === 'accepted', 'state not accepted');
       S.used = new Set([s.id]);
+      S.accepted = s;
       return `${s.id} (${s.kind}) on ${s.rowId || s.afterRowId}`;
+    });
+    await step('undo of an accept reopens the suggestion; it can be accepted again', async () => {
+      const s = S.accepted;
+      const u = await request('POST', `/briefs/${S.brief.id}/ops`, { body: { op: 'undo' } }); okStatus(u);
+      assert(u.json.review && u.json.review.id === S.reviewId, 'the undo answer carries no review');
+      assert(u.json.review.suggestions.find((x) => x.id === s.id).state === 'open', 'the suggestion stayed accepted in the answer');
+      assert((u.json.reopened || []).some((x) => x.suggestionId === s.id), `reopened ${JSON.stringify(u.json.reopened)}`);
+      const g = (await request('GET', `/reviews/${S.reviewId}`)).json.review;
+      assert(g.suggestions.find((x) => x.id === s.id).state === 'open', 'the stored state stayed accepted');
+      const again = await request('POST', `/reviews/${S.reviewId}/suggestions/${s.id}`, { body: { action: 'accept' } }); okStatus(again);
+      assert(again.json.suggestion.state === 'accepted', 'could not accept it again');
+      const re = await request('POST', `/reviews/${S.reviewId}/suggestions/${s.id}`, { body: { action: 'reopen' } });
+      assert(re.status === 409 && re.json.error.code === 'accepted', `reopen of an accepted one got ${re.status}`);
+      return `${s.id}: accepted, undone (open), accepted again`;
     });
     await step('accept one with an instruction', async () => {
       const s = S.sugs.find((x) => !S.used.has(x.id) && x.rowId && ['change-line', 'change-visual', 'instruction'].includes(x.kind));
@@ -322,7 +374,19 @@ async function main() {
       const row = r.json.brief.rows.find((x) => x.id === s.rowId);
       assert(row && Object.values(row).some((v) => typeof v === 'string' && v.includes('sample rewrite: keep it short')), 'row did not change');
       S.used.add(s.id);
+      S.acceptedNote = s;
       return `${s.id} (${s.kind})`;
+    });
+    await step('undo past two accepts reopens both', async () => {
+      const a = S.accepted; const b = S.acceptedNote;
+      okStatus(await request('POST', `/briefs/${S.brief.id}/ops`, { body: { op: 'undo' } }));
+      const mid = (await request('GET', `/reviews/${S.reviewId}`)).json.review.suggestions;
+      assert(mid.find((x) => x.id === b.id).state === 'open' && mid.find((x) => x.id === a.id).state === 'accepted', 'the first undo did not reopen only the last accept');
+      const u = await request('POST', `/briefs/${S.brief.id}/ops`, { body: { op: 'undo' } }); okStatus(u);
+      const st = Object.fromEntries(u.json.review.suggestions.map((x) => [x.id, x.state]));
+      assert(st[a.id] === 'open' && st[b.id] === 'open', `states ${st[a.id]} ${st[b.id]}`);
+      for (const x of [a, b]) okStatus(await request('POST', `/reviews/${S.reviewId}/suggestions/${x.id}`, { body: x === a ? { action: 'accept' } : { action: 'accept', instruction: 'keep it short' } }));
+      return `${a.id} and ${b.id} reopened, then accepted again`;
     });
     await step('dismiss one', async () => {
       const s = S.sugs.find((x) => !S.used.has(x.id));
@@ -330,6 +394,11 @@ async function main() {
       assert(r.json.suggestion.state === 'dismissed', 'state not dismissed');
       const again = await request('GET', `/reviews/${S.reviewId}`);
       assert(again.json.review.suggestions.find((x) => x.id === s.id).state === 'dismissed', 'state not kept');
+      const re = await request('POST', `/reviews/${S.reviewId}/suggestions/${s.id}`, { body: { action: 'reopen' } }); okStatus(re);
+      assert(re.json.suggestion.state === 'open', 'not reopened');
+      assert((await request('GET', `/reviews/${S.reviewId}`)).json.review.suggestions.find((x) => x.id === s.id).state === 'open', 'reopen not kept');
+      okStatus(await request('POST', `/reviews/${S.reviewId}/suggestions/${s.id}`, { body: { action: 'dismiss' } }));
+      return `${s.id} dismissed, reopened, dismissed`;
     });
     await step('brief list shows the review', async () => {
       const r = await request('GET', '/briefs'); okStatus(r);
@@ -406,6 +475,44 @@ async function main() {
         assert(fs.readFileSync(path.join(tmp, 'mock', 'off', 'bg-wait.txt'), 'utf8') === 'unset', 'an empty backgroundWaitMs still set the variable');
       } finally { if (saved !== undefined) process.env[BG_WAIT_VAR] = saved; }
       return Object.entries(seen).map(([k, v]) => `${k}=${v}`).join(' ') + ` · "${out.batch.stopReason}" · refused resume seen`;
+    });
+    await step('real engine (mock claude): a rewrite session starts with the product truth and the line rules quoted', async () => {
+      const { loadConfig } = await import(path.join(ROOT, 'lib', 'config.mjs'));
+      const { Workspace } = await import(path.join(ROOT, 'lib', 'store.mjs'));
+      const { createClaudeEngine } = await import(path.join(ROOT, 'lib', 'engine', 'claude.mjs'));
+      const { regen } = await import(path.join(ROOT, 'lib', 'briefs.mjs'));
+      const { quotedRuleFiles, skillFor } = await import(path.join(ROOT, 'lib', 'formats.mjs'));
+      const bin = path.join(tmp, 'mockbin2'); fs.mkdirSync(bin, { recursive: true });
+      const mock = path.join(bin, 'claude'); fs.writeFileSync(mock, MOCK_REGEN, { mode: 0o755 });
+      const cdir = path.join(tmp, 'cfg-mock'); fs.mkdirSync(cdir, { recursive: true });
+      fs.writeFileSync(path.join(cdir, 'config.json'), JSON.stringify({ token: 'mock', claude: mock, engine: 'claude' }));
+      const cfg = loadConfig({ configDir: cdir, workspace: path.join(tmp, 'ws-mock') });
+      cfg.engine = 'claude';
+      const ws = new Workspace(cfg.workspace); ws.ensure();
+      const src = path.join(tmp, 'ws', 'briefs', S.brief.id);
+      fs.cpSync(src, ws.briefDir(S.brief.id), { recursive: true });
+      fs.rmSync(path.join(ws.briefDir(S.brief.id), 'engine.json'), { force: true }); // a session from the fake engine
+      fs.rmSync(path.join(ws.briefDir(S.brief.id), '.engine'), { recursive: true, force: true });
+      const ctx = { cfg, ws, engine: createClaudeEngine(cfg, () => {}), log: () => {} };
+      const row = (await request('GET', `/briefs/${S.brief.id}`)).json.brief.rows.find((x) => x.line && x.line.trim());
+      const r = await regen(ctx, S.brief.id, { target: 'line', rowId: row.id, instruction: 'warmer' });
+      assert(r.brief.rows.find((x) => x.id === row.id).line === 'Mock rewrite.', 'the mock answer was not applied');
+      const meta = JSON.parse(fs.readFileSync(path.join(ws.briefDir(S.brief.id), 'meta.json'), 'utf8'));
+      const skillDir = path.join(cfg.skillsDir, skillFor(cfg, meta.formatId));
+      const runDir = path.join(ws.briefDir(S.brief.id), '.engine');
+      const prompts = () => fs.readdirSync(runDir).filter((f) => f.startsWith('prompt-')).sort();
+      const first = fs.readFileSync(path.join(runDir, prompts()[0]), 'utf8');
+      const quoted = quotedRuleFiles(meta.formatId);
+      for (const f of quoted) {
+        const text = fs.readFileSync(path.join(skillDir, f), 'utf8').trim();
+        assert(first.includes(text), `the first prompt does not carry ${f}`);
+      }
+      assert(first.includes(path.join(skillDir, 'references', 'standing-rules.md')), 'the standing rules are not named');
+      assert(JSON.parse(fs.readFileSync(path.join(ws.briefDir(S.brief.id), 'engine.json'), 'utf8')).primeVersion === 2, 'no primeVersion');
+      await regen(ctx, S.brief.id, { target: 'line', rowId: row.id, instruction: 'shorter' });
+      const second = fs.readFileSync(path.join(runDir, prompts()[prompts().length - 1]), 'utf8');
+      assert(prompts().length === 2 && !second.includes('<<<FILE'), 'the second call did not resume the primed session');
+      return `${meta.formatId}: ${quoted.map((f) => path.basename(f)).join(', ')} quoted (${first.length} characters); second call resumed`;
     });
     await step('errors have the spec shape', async () => {
       const r = await request('GET', '/briefs/br_doesnotexist'); assert(r.status === 404 && r.json.error.code && r.json.error.message, `got ${r.status}`);

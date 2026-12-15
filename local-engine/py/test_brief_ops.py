@@ -420,6 +420,100 @@ def t11():
     return '; '.join(notes)
 
 
+# ------------------------------------------------------------------------------------------------ figures stated elsewhere
+def strategy_value(doc, field):
+    for t in doc['tabs']:
+        for b in t['blocks']:
+            if b['kind'] == 'strategyTable':
+                for g in b['groups']:
+                    for f in g['fields']:
+                        if f['field'] == field: return f['direction']
+
+
+@test('12 runtime, clips and scenes stated outside the Duration (spec, Strategy Medium) follow a change; undo restores them; a stated figure that cannot be matched is warned about')
+def t12():
+    task = 'SOX-1844_ES'
+    out, b = importrun(task, '-t12')
+    names = ('content.json', 'doc.json', 'editor.json')
+    before = {n: raw(os.path.join(out, n)) for n in names}
+    beat = [r for r in b['rows'] if r['kind'] == 'beat'][3]
+    d = apply(out, [{'op': 'delete', 'rowId': beat['id']}])
+    f0, f1 = b['facts'], d['brief']['facts']
+    assert f1['clips'] == f0['clips'] - 1 and f1['runtimeText'] != f0['runtimeText'], (f0, f1)
+    doc = load(os.path.join(out, 'doc.json'))
+    medium = strategy_value(doc, 'Medium')
+    assert f"about {f1['runtimeText']}" in medium and f0['runtimeText'] not in medium, medium
+    spec = kv_of(doc, 'Production Spec')
+    assert f"{f1['clips']} clips in 12 scenes" in spec and f"{f0['clips']} clips" not in spec, 'spec clip count not rewritten'
+    assert f"{f1['clips']} clips in 12 scenes" in strategy_value(doc, 'Format'), 'Strategy Format clip count not rewritten'
+    assert 'reference 7:17' in ' '.join(load(os.path.join(out, 'content.json'))['bullets']), "the reference's length moved"
+    ok('undo', '--brief', out)
+    assert {n: raw(os.path.join(out, n)) for n in names} == before, 'undo did not restore the old text exactly'
+    # a stated figure that is near the old one but not it cannot be matched: warned, plainly
+    src = os.path.join(WORK, task + '-t12-src'); os.makedirs(src)
+    c = load(fx(task, 'content.json'))
+    for sec in c['strategy']:
+        for fld in sec['fields']:
+            if fld[0] == 'Medium': fld[1] = fld[1].replace(f0['runtimeText'], '6:50')
+    with open(os.path.join(src, 'content.json'), 'w', encoding='utf-8') as fh: json.dump(c, fh, ensure_ascii=False, indent=1)
+    out2 = os.path.join(WORK, task + '-t12b')
+    ok('import-run', '--content', os.path.join(src, 'content.json'), '--doc', fx(task, 'doc.json'), '--week', fx(task, 'week.json'),
+       '--name', task, '--format', 'ai-drama', '--out', out2)
+    d2 = apply(out2, [{'op': 'delete', 'rowId': beat['id']}])
+    want = f"The Strategy tab's Medium still says 6:50; the film is now {d2['brief']['facts']['runtimeText']}."
+    assert any(w['text'] == want for w in d2['brief']['warnings']), [w['text'] for w in d2['brief']['warnings'] if w['rowId'] is None]
+    # a brief from a .docx: the Production Spec row and the Strategy table are rewritten the same way
+    exp = ok('export', '--brief', out)['path']
+    out3 = os.path.join(WORK, task + '-t12c')
+    b3 = ok('import-docx', '--docx', exp, '--name', task, '--out', out3)['brief']
+    beat3 = [r for r in b3['rows'] if r['kind'] == 'beat'][3]
+    d3 = apply(out3, [{'op': 'delete', 'rowId': beat3['id']}])
+    doc3 = load(os.path.join(out3, 'doc.json'))
+    assert f"{d3['brief']['facts']['clips']} clips in 12 scenes" in kv_of(doc3, 'Production Spec'), 'docx brief: spec not rewritten'
+    assert f"about {d3['brief']['facts']['runtimeText']}" in strategy_value(doc3, 'Medium'), 'docx brief: Medium not rewritten'
+    return f"{f0['runtimeText']} -> {f1['runtimeText']}, {f0['clips']} -> {f1['clips']} clips in the spec and the Strategy tab; undo exact; '6:50' warned"
+
+
+@test('13 a removed row named twice in one place gives one warning; warnings are never repeated')
+def t13():
+    task = 'SOX-1825_ES'
+    out, b = importrun(task, '-t13')
+    lab = {r['label']: r for r in b['rows']}
+    other = lab['S03 · 01']
+    apply(out, [{'op': 'edit', 'rowId': other['id'], 'field': 'shot', 'value': other['shot'] + ' Same light as S02 · 03. Match S02 · 03.'}])
+    d = apply(out, [{'op': 'delete', 'rowId': lab['S02 · 03']['id']}])
+    ws = d['brief']['warnings']
+    named = [w for w in ws if w['text'].startswith('S02 · 03 was removed') and 'S03 · 01' in w['text']]
+    assert len(named) == 1, [w['text'] for w in ws if 'removed' in w['text']]
+    keys = [(w['rowId'], w['level'], w['text']) for w in ws]
+    assert len(keys) == len(set(keys)), 'a warning is repeated'
+    return f"{len(ws)} warnings, none repeated"
+
+
+@test("14 figures per hook: HOOK 1's are rewritten, the others stay and are warned about after every change; a reference's figures are not warned about")
+def t14():
+    task = 'SOX-1840_COMP'
+    out, b = importrun(task, '-t14')
+    row = next(r for r in b['rows'] if r['line'].strip() and r['kind'] == 'body')
+    warn = "The Format row gives figures for each hook's export; the other hooks' figures were not brought up to date."
+    f0 = b['facts']
+    for i in range(2):
+        d = apply(out, [{'op': 'edit', 'rowId': row['id'], 'field': 'line', 'value': row['line'] + ' And more words here.' * (i + 1)}])
+        fmt = kv_of(load(os.path.join(out, 'doc.json')), 'Format')
+        rt = d['brief']['facts']['runtimeText']
+        assert f"HOOK 1 Expanded, about {rt}; HOOK 2 Longform, about 3:00; HOOK 3 Longform, about 2:56" in fmt, fmt
+        assert any(w['text'] == warn for w in d['brief']['warnings']), f'change {i + 1}: no warning'
+    # the reference's "1:21 with 177 words" in the Google Docs brief is left alone and not warned about
+    gd = os.path.join(FIX, 'docx', 'SOX-1738_COMP_Evergreen (google-docs).docx')
+    out2 = os.path.join(WORK, 'gd-t14')
+    b2 = ok('import-docx', '--docx', gd, '--name', 'SOX-1738_COMP_Evergreen', '--out', out2)['brief']
+    r2 = next(r for r in b2['rows'] if r['line'].strip())
+    d2 = apply(out2, [{'op': 'edit', 'rowId': r2['id'], 'field': 'line', 'value': r2['line'] + ' And one more thing about these socks, every single day of the week.'}])
+    assert not any('177' in w['text'] for w in d2['brief']['warnings']), [w['text'] for w in d2['brief']['warnings'] if '177' in w['text']]
+    assert 'the reference runs 1:21 with 177 words' in kv_of(load(os.path.join(out2, 'doc.json')), 'Format')
+    return f"{f0['runtimeText']} -> {rt} in HOOK 1's part, HOOK 2 and 3 kept and warned twice; reference figures quiet"
+
+
 if __name__ == '__main__':
     failed = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
