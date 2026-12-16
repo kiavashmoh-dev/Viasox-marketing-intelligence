@@ -134,6 +134,7 @@ def cmd_export(a):
         skilllib.render_docx(b.editor['skill'], b.doc, out)
     except Exception as e:  # noqa: BLE001
         raise bm.OpError('render_failed', str(e) if isinstance(e, RuntimeError) else 'The Word document could not be made.')
+    bm.show(out)
     return {'path': out, 'fileName': os.path.basename(out)}
 
 

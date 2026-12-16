@@ -1,5 +1,6 @@
 // Ids the helper issues, the workspace layout (spec section 4), JSON files, and a per-key lock.
 // Nothing from a request is ever used as a path: every path here is built from an id that matched ID_RX.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -38,6 +39,13 @@ export class Workspace {
     return fs.readdirSync(p).filter((n) => ID_RX[kind].test(n));
   }
   ensure() { for (const d of ['batches', 'briefs', 'references', 'intake', 'reviews']) this.dir(d); }
+}
+
+// A run copies its Word files out of a folder whose name starts with a dot; the Mac marks what stands there as hidden
+// and a copy can keep the mark, so the folder looks empty in Finder. Best effort; other systems have no such mark.
+export function unhide(dir) {
+  if (process.platform !== 'darwin' || !fs.existsSync(dir)) return;
+  try { execFileSync('/usr/bin/chflags', ['-R', 'nohidden', dir], { stdio: 'ignore', timeout: 20000 }); } catch { /* the files are there either way */ }
 }
 
 export function readJsonFile(file, fallback = null) {

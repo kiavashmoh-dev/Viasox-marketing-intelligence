@@ -397,7 +397,7 @@ def t10():
     assert d['ok'] is False and d['error']['code'] == 'exists'
     c = ok('context', '--brief', out, '--row', b['rows'][5]['id'], '--around', '2')['context']
     assert c['row']['id'] == b['rows'][5]['id'] and len(c['before']) == 2 and len(c['after']) == 2 and c['name'] == 'SOX-1837_ACS'
-    leftovers = [f for f in os.listdir(WORK) if f.startswith('.import-')]
+    leftovers = [f for f in os.listdir(WORK) if f.startswith(('import-', '.import-'))]
     assert not leftovers, f'staging folders left behind: {leftovers}'
     return 'bad args exit 2; not_found, unknown_row, exists, context'
 
@@ -1102,6 +1102,26 @@ def t30():
     assert c['strategy'][-1]['fields'][0][1] == note, c['strategy'][-1]['fields'][0][1]
     assert c['duration'].startswith(rt + ' '), c['duration']
     return f"runtime 0:40 -> {rt} with ref_s 0:40: the Medium followed, the Adaptation Note kept (0:40)"
+
+
+@test("31 nothing the app makes is hidden in Finder: no name of its own starts with a dot, and a file that carries the mark loses it when the brief is saved or exported")
+def t31():
+    out, b = sample_brief('-t31')
+    rid = rows_by_label(b)['S01 · 02']['id']
+    apply(out, [{'op': 'edit', 'rowId': rid, 'field': 'line', 'value': 'ANNA: Ben, the sample bucket is full.'}])
+    dots = [n for d, ds, fs in os.walk(out) for n in ds + fs if n.startswith('.') or n.endswith('.part')]
+    assert not dots, dots
+    if not hasattr(os, 'chflags'): return 'no dotted names; no file flags on this system'
+    import stat
+    hidden = lambda p: bool(os.lstat(p).st_flags & stat.UF_HIDDEN)
+    docx = ok('export', '--brief', out)['path']
+    for p in (docx, os.path.join(out, 'editor.json')): os.chflags(p, stat.UF_HIDDEN)
+    assert hidden(docx)
+    ok('export', '--brief', out)
+    assert not hidden(docx), 'the exported Word file is still hidden'
+    apply(out, [{'op': 'edit', 'rowId': rid, 'field': 'line', 'value': 'ANNA: Ben, the sample bucket is empty.'}])
+    assert not hidden(os.path.join(out, 'editor.json')), 'editor.json is still hidden'
+    return 'no dotted names; the mark is cleared on save and on export'
 
 if __name__ == '__main__':
     failed = [r for r in results if not r[1]]

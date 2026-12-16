@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { err } from './http.mjs';
-import { newId, checkId, readJsonFile, writeJsonFile, inside, nowIso } from './store.mjs';
+import { newId, checkId, readJsonFile, writeJsonFile, inside, nowIso, unhide } from './store.mjs';
 import { logFor } from './events.mjs';
 import { render, dataBlock } from './prompts.mjs';
 import { FORMATS, isFormat, skillFor } from './formats.mjs';
@@ -343,6 +343,7 @@ export async function importPass(ctx, id) { // exported for the smoke test
         continue;
       }
       try {
+        unhide(path.join(ctx.ws.batchDir(id), 'delivery'));
         const out = await importRun(ctx, { ...files, name: t.name, formatId: t.formatId, origin: { kind: 'batch', batchId: id, task: t.name } });
         s = load(ctx, id); const tt = s.tasks.find((x) => x.name === t.name);
         tt.briefId = out.id; delete tt.pending;

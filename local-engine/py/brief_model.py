@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 
 import skilllib
@@ -71,12 +72,30 @@ def dump(obj, indent):
     return json.dumps(obj, ensure_ascii=False, indent=indent)
 
 
+def show(path):
+    """Clear the Mac's "hidden" mark from a file, or from a folder and everything in it, so Finder shows it. Anything that
+    has stood under a name starting with a dot can carry the mark, and a rename keeps it. Never fails, and does nothing
+    on a system without file flags."""
+    if not hasattr(os, 'chflags'): return
+    names = [path]
+    if os.path.isdir(path):
+        for d, ds, fs in os.walk(path):
+            ds[:] = [x for x in ds if not x.startswith('.')]
+            names += [os.path.join(d, n) for n in ds + fs if not n.startswith('.')]
+    for p in names:
+        try:
+            flags = os.lstat(p).st_flags
+            if flags & stat.UF_HIDDEN: os.chflags(p, flags & ~stat.UF_HIDDEN)
+        except OSError: pass
+
+
 def write_atomic(path, text):
     d = os.path.dirname(path)
-    fd, tmp = tempfile.mkstemp(prefix='.tmp-', dir=d)
+    fd, tmp = tempfile.mkstemp(prefix='tmp-', suffix='.part', dir=d)   # no leading dot: see show()
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(text)
     os.replace(tmp, path)
+    show(path)
 
 
 def read_text(path):
@@ -974,12 +993,13 @@ def _stage(out):
         raise OpError('exists', 'A brief already exists in that folder.')
     parent = os.path.dirname(out)
     os.makedirs(parent, exist_ok=True)
-    return out, tempfile.mkdtemp(prefix='.import-', dir=parent)
+    return out, tempfile.mkdtemp(prefix='import-', dir=parent)   # no leading dot: see show()
 
 
 def _finish(stage, out):
     if os.path.exists(out): os.rmdir(out)
     os.replace(stage, out)
+    show(out)
 
 
 def _first_check(folder):
