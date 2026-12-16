@@ -9,7 +9,7 @@ import { getClient } from '../engine/engineConnection';
 
 export type EditorClient = Pick<
   EngineClient,
-  'getBrief' | 'applyOp' | 'regen' | 'exportDocx' | 'getReview' | 'reviewEvents' | 'resolveSuggestion'
+  'getBrief' | 'applyOp' | 'regen' | 'exportDocx' | 'getReview' | 'reviewEvents' | 'resolveSuggestion' | 'acceptSuggestionSet'
 >;
 
 let standIn: EditorClient | null = null;

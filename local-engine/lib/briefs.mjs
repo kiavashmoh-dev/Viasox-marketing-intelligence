@@ -62,7 +62,7 @@ export async function listBriefs(ctx) {
   for (const id of ctx.ws.list('brief')) {
     const m = metaOf(ctx, id);
     if (!m) continue;
-    out.push({ id, name: m.name, formatId: m.formatId, product: m.product, origin: m.origin || null, updatedAt: m.updatedAt, words: m.words, runtime: m.runtime, ...(m.reviewId ? { reviewId: m.reviewId } : {}) });
+    out.push({ id, name: m.name, formatId: m.formatId, product: m.product, origin: m.origin || null, updatedAt: m.updatedAt, words: m.words, runtime: m.runtime, ...(m.reviewId ? { reviewId: m.reviewId } : {}), ...(m.supervisionId ? { supervisionId: m.supervisionId } : {}) });
   }
   out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   return { briefs: out };
@@ -71,14 +71,17 @@ export async function listBriefs(ctx) {
 export async function openBrief(ctx, id) {
   const dir = exists(ctx, id);
   const r = await py(ctx.cfg, ['open', '--brief', dir]);
-  remember(ctx, id, r.brief);
-  return { brief: shape(id, r.brief) };
+  const meta = remember(ctx, id, r.brief);
+  // The supervisor's record of this brief's delivery (a review id GET /reviews/:id opens), when it has one.
+  return { brief: { ...shape(id, r.brief), ...(meta.supervisionId ? { supervisionId: meta.supervisionId } : {}) } };
 }
 
-async function applyOps(ctx, id, ops) {
+// by: 'strategist' for her own typing (POST /briefs/:id/ops): the brief program records those cells as hers
+// (editor.authored), so a review or the supervisor can tell her words from a writer's.
+async function applyOps(ctx, id, ops, by = null) {
   const dir = exists(ctx, id);
   const before = await py(ctx.cfg, ['open', '--brief', dir]).catch(() => null);
-  const r = await py(ctx.cfg, ['apply', '--brief', dir, '--ops', '-'], JSON.stringify(ops));
+  const r = await py(ctx.cfg, ['apply', '--brief', dir, '--ops', '-', ...(by ? ['--by', by] : [])], JSON.stringify(ops));
   remember(ctx, id, r.brief, { updatedAt: nowIso() });
   let changed = Array.isArray(r.changed) ? r.changed : null;
   if (!changed) {
@@ -131,8 +134,8 @@ export async function briefOps(ctx, id, body) {
       const review = latestReviewOf(ctx, id);
       return { brief: shape(id, b), ...(review ? { review } : {}), ...(reopened.length ? { reopened } : {}) };
     }
-    const op = checkOp(body);
-    const out = await applyOps(ctx, id, [op]);
+    const op = checkOp(body); // replace-text (a change outside the table) is refused here: it only comes through a suggestion
+    const out = await applyOps(ctx, id, [op], 'strategist');
     return out;
   });
 }
@@ -259,24 +262,119 @@ export async function regen(ctx, id, body) {
   }
 }
 
-// The engine rewrites one row from a review suggestion plus her note (used by reviews.mjs).
-export async function rewriteFromSuggestion(ctx, id, suggestion, instruction) {
-  const anchor = suggestion.kind === 'add-row' ? (suggestion.afterRowId || suggestion.rowId) : suggestion.rowId;
-  const c = await contextFor(ctx, id, anchor);
+// The engine writes an accepted suggestion with her note (used by reviews.mjs). -> {text} (the new text of
+// the cell, or the replacement for the quoted words of a place outside the table) or {row} (the whole new
+// row of an add-row). warnings: on a second try, the problems the first try would have added.
+export async function rewriteFromSuggestion(ctx, id, suggestion, instruction, { warnings = [] } = {}) {
+  const kind = suggestion.kind;
   const field = suggestion.field || 'line';
   const { render } = await import('./prompts.mjs');
-  const shape = `{"field": "${field}", "text": "<the new text of that cell, the whole cell>"}`;
+  let context; let current = {}; let target; let shape;
+  if (kind === 'change-place') {
+    const pl = await py(ctx.cfg, ['places', '--brief', ctx.ws.briefDir(id)]);
+    const place = (pl.places || []).find((p) => p.placeId === suggestion.placeId) || null;
+    context = dataBlock('the place', JSON.stringify({ place: suggestion.placeName || suggestion.row || suggestion.placeId, text: place ? place.text : '(not found)' }, null, 1));
+    target = 'the quoted words of that place (the text that replaces exactly the words in `current`; the rest of the place stays as it is)';
+    shape = '{"text": "<the words that replace the quoted words, and nothing else of the place>"}';
+  } else {
+    const anchor = kind === 'add-row' ? (suggestion.afterRowId || suggestion.rowId) : suggestion.rowId;
+    const c = await contextFor(ctx, id, anchor);
+    context = dataBlock('the rows', c.text); current = c.row;
+    if (kind === 'add-row') { target = 'a whole new row after the current row: its picture (never empty), its spoken line and its on-screen text'; shape = ANSWER_SHAPE.row; }
+    else { target = field; shape = `{"field": "${field}", "text": "<the new text of that cell, the whole cell>"}`; }
+  }
   const prompt = render('accept.md', {
-    suggestion: dataBlock('the suggestion', JSON.stringify({ kind: suggestion.kind, row: suggestion.row, field, current: suggestion.current, proposed: suggestion.proposed, instruction: suggestion.instruction, title: suggestion.title, why: suggestion.why }, null, 1)),
-    context: dataBlock('the rows', c.text),
+    suggestion: dataBlock('the suggestion', JSON.stringify({ kind, row: suggestion.row, place: suggestion.placeName || undefined, field: kind === 'change-place' ? undefined : field, current: suggestion.current, proposed: suggestion.proposed, cells: suggestion.cells, instruction: suggestion.instruction, title: suggestion.title, why: suggestion.why }, null, 1)),
+    context,
     instruction: dataBlock('her note', instruction),
-    field: suggestion.kind === 'add-row' ? `${field}, in a new row after the current row` : field,
+    field: target,
+    warnings: warnings.length
+      ? `## A first try was refused\n\nWritten as before, this change would have added these problems to the brief (data):\n\n${dataBlock('the problems', warnings.map((w) => `- ${typeof w === 'string' ? w : w.text}`).join('\n'))}\n\nWrite it so that none of them happens.\n`
+      : '',
     answerShape: shape,
   });
-  const ans = await sessionCall(ctx, id, prompt, 'accept', { suggestion, current: c.row, instruction });
+  const ans = await sessionCall(ctx, id, prompt, 'accept', { suggestion, current, instruction, warnings });
+  if (kind === 'add-row') {
+    const row = ans.row && typeof ans.row === 'object' ? ans.row : null;
+    const clean = (v) => (typeof v === 'string' ? v : '');
+    if (!row || !clean(row.shot).trim()) throw err(502, 'engine_answer', 'The engine did not return a whole new row. Try again.');
+    return { row: { shot: clean(row.shot), line: clean(row.line), overlay: clean(row.overlay) } };
+  }
   const text = typeof ans.text === 'string' ? ans.text : typeof ans[field] === 'string' ? ans[field] : null;
   if (text == null) throw err(502, 'engine_answer', 'The engine did not return the new text. Try again.');
-  return text;
+  return { text };
+}
+
+// "Apply it" on a card outside the script table (contract Part 6): the engine works out the exact changes to
+// the brief's places from the suggestion, every place of the brief, the table as it stands and her note, in
+// the brief's own session (prompts/accept-place.md). Its answer is data: checkPlaceAnswer() refuses anything
+// that names an unknown place, quotes words not found exactly once, or is too large, and nothing changes.
+// -> {changes, adds, todo}
+export const PLACE_LIMITS = { changes: 12, adds: 6, current: 1000, value: 4000, addValue: 2000, todo: 600 };
+
+export async function writePlaceChanges(ctx, id, suggestion, instruction, { warnings = [] } = {}) {
+  const dir = ctx.ws.briefDir(id);
+  const places = (await py(ctx.cfg, ['places', '--brief', dir])).places || [];
+  const opened = await py(ctx.cfg, ['open', '--brief', dir]);
+  const rows = (opened.brief?.rows || []).map((r) => ({ label: r.label, shot: r.shot, line: r.line, overlay: r.overlay }));
+  const { render } = await import('./prompts.mjs');
+  const pick = (({ kind, row, current, proposed, instruction: ins, title, why, cells }) => ({ kind, row, current, proposed, instruction: ins, title, why, cells }))(suggestion);
+  const prompt = render('accept-place.md', {
+    suggestion: dataBlock('the suggestion', JSON.stringify(pick, null, 1)),
+    places: dataBlock('the places', JSON.stringify(places.map((p) => ({ placeId: p.placeId, name: p.name, text: p.text })), null, 1)),
+    rows: dataBlock('the script table', JSON.stringify(rows, null, 1)),
+    instruction: dataBlock('her note', instruction || '(no note: carry out the suggestion as it is written)'),
+    warnings: warnings.length
+      ? `## A first try was refused\n\nWritten as before, these changes would have added these problems to the brief (data):\n\n${dataBlock('the problems', warnings.map((w) => `- ${typeof w === 'string' ? w : w.text}`).join('\n'))}\n\nWrite them so that none of them happens.\n`
+      : '',
+  });
+  const ans = await sessionCall(ctx, id, prompt, 'accept-place', { suggestion, places, rows, instruction, warnings });
+  return checkPlaceAnswer(ans, places);
+}
+
+// The engine's answer checked as data against the brief's places. -> {changes, adds, todo}; throws 502
+// engine_answer (with the reason, nothing changed) on anything else.
+export function checkPlaceAnswer(ans, places) {
+  const L = PLACE_LIMITS;
+  const refuse = (why) => err(502, 'engine_answer', `The engine's answer could not be used: ${why} Nothing was changed. Try again.`);
+  if (!ans || typeof ans !== 'object' || Array.isArray(ans)) throw refuse('it was not one object.');
+  const changes = ans.changes == null ? [] : ans.changes;
+  const adds = ans.adds == null ? [] : ans.adds;
+  if (!Array.isArray(changes) || !Array.isArray(adds)) throw refuse('its changes were not lists.');
+  if (changes.length > L.changes) throw refuse(`it changes more than ${L.changes} places.`);
+  if (adds.length > L.adds) throw refuse(`it adds more than ${L.adds} entries.`);
+  const todo = ans.todo == null ? '' : ans.todo;
+  if (typeof todo !== 'string' || todo.length > L.todo) throw refuse('what it left for you to do was not one short sentence.');
+  const byId = new Map(places.map((p) => [p.placeId, p]));
+  const seen = new Set();
+  const now = new Map(); // each place's text as the answer's earlier changes leave it
+  const outC = changes.map((c) => {
+    if (!c || typeof c !== 'object') throw refuse('a change could not be read.');
+    const { placeId, current, value } = c;
+    if (typeof placeId !== 'string' || typeof current !== 'string' || typeof value !== 'string' || !current) throw refuse('a change is missing its place, its words or its new words.');
+    const p = byId.get(placeId);
+    if (!p) throw refuse(`it names a place that is not in the brief (${placeId.slice(0, 60)}).`);
+    if (current.length > L.current || value.length > L.value) throw refuse('a change is too long.');
+    const n = p.text.split(current).length - 1;
+    if (n !== 1) throw refuse(n === 0 ? `the words it replaces are not in ${p.name}.` : `the words it replaces appear more than once in ${p.name}.`);
+    const k = `${placeId}\u0000${current}`;
+    if (seen.has(k)) throw refuse('it changes the same words twice.');
+    seen.add(k);
+    const text = now.has(placeId) ? now.get(placeId) : p.text;
+    if (text.split(current).length - 1 !== 1) throw refuse('its changes overlap: one replaces words another change has already changed.');
+    now.set(placeId, text.replace(current, () => value));
+    return { placeId, current, value };
+  });
+  const outA = adds.map((a) => {
+    if (!a || typeof a !== 'object') throw refuse('a new entry could not be read.');
+    const { afterPlace, value } = a;
+    if (typeof afterPlace !== 'string' || typeof value !== 'string' || !value.trim()) throw refuse('a new entry is missing its place or its words.');
+    if (!byId.has(afterPlace)) throw refuse(`a new entry follows a place that is not in the brief (${afterPlace.slice(0, 60)}).`);
+    if (!/\[\d+\]$/.test(afterPlace) || afterPlace.startsWith('strategy')) throw refuse('a new entry can only follow an entry of a list (Cast, Sets, the spec, the notes).');
+    if (value.length > L.addValue) throw refuse('a new entry is too long.');
+    return { afterPlace, value };
+  });
+  return { changes: outC, adds: outA, todo: todo.trim() };
 }
 
 // ---------------------------------------------------------------- import and export

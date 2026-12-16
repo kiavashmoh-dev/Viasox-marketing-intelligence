@@ -345,7 +345,9 @@ def t9():
     by = {s['id']: s for s in res}
     assert by['s1']['applicable'] and by['s1']['rowId'] == lab['BODY 2']['id'], by['s1']
     assert by['s2']['applicable'] and by['s2']['rowId'] == lab['BODY 7']['id'], 'renumbered row not matched by its words'
-    assert by['s3']['applicable'] and by['s3']['afterRowId'] == lab['BODY 9']['id'], by['s3']
+    # a legacy add-row (words, no picture) is advice since 2026-12-15: the editor never inserts a half row
+    assert not by['s3']['applicable'] and by['s3']['afterRowId'] == lab['BODY 9']['id'], by['s3']
+    assert by['s3']['reason'] == 'The new row has no picture: advice only.', by['s3']
     assert by['s4']['applicable'] and by['s4']['rowId'] == lab['BODY 4']['id'], by['s4']
     assert not by['s5']['applicable'] and by['s5']['rowId'] == lab['BODY 5']['id'], 'an instruction is advice only'
     assert not by['s6']['applicable'] and by['s6']['rowId'] is None, 'a place outside the table is advice only'
@@ -358,19 +360,23 @@ def t9():
     # accept s2 with her own words
     d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(review['suggestions'][1]), '--text', 'There is no band to dig in at all.')
     assert next(r for r in d['brief']['rows'] if r['id'] == lab['BODY 7']['id'])['line'] == 'There is no band to dig in at all.'
-    # add a row after BODY 9 (now BODY 10)
+    # the legacy add-row is refused; the same row with its cells is inserted whole after BODY 9 (now BODY 10)
+    e, rc = run('apply-suggestion', '--brief', out, '--suggestion', json.dumps(review['suggestions'][2]))
+    assert e['ok'] is False and e['error']['code'] == 'not_applicable' and rc == 0, e
     n0 = len(d['brief']['rows'])
-    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(review['suggestions'][2]))
+    whole = dict(review['suggestions'][2], cells={'shot': 'Material Close-up: the toe seam.', 'line': review['suggestions'][2]['proposed'], 'overlay': ''})
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(whole))
     rows = d['brief']['rows']
     i = next(k for k, r in enumerate(rows) if r['id'] == lab['BODY 9']['id'])
     assert len(rows) == n0 + 1 and rows[i + 1]['line'] == review['suggestions'][2]['proposed'] and rows[i + 1]['label'] == 'BODY 11'
+    assert rows[i + 1]['shot'] == 'Material Close-up: the toe seam.', 'the picture of the new row was not inserted'
     # remove a row
     d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(review['suggestions'][3]))
     assert lab['BODY 4']['id'] not in {r['id'] for r in d['brief']['rows']} and d['removed'] == [lab['BODY 4']['id']]
     # an advice-only suggestion is refused plainly
     e, rc = run('apply-suggestion', '--brief', out, '--suggestion', json.dumps(review['suggestions'][5]))
     assert e['ok'] is False and e['error']['code'] == 'not_applicable' and rc == 0
-    return 'eight suggestions placed (five applicable, three advice); change, change with her words, add and remove applied'
+    return 'eight suggestions placed (four applicable, four advice); change, change with her words, a whole-row add and remove applied'
 
 
 # ------------------------------------------------------------------------------------------------ the contract
@@ -406,14 +412,23 @@ def t11():
         out, b = importrun(task, '-t11')
         review = load(rp)
         res = ok('resolve-suggestions', '--brief', out, '--review', rp)['suggestions']
+        legacy = set()
         for s in res:
-            if s['kind'] in ('change-line', 'change-visual', 'change-overlay', 'remove-row', 'add-row'):
+            if s['kind'] == 'add-row' and not (s.get('cells') or {}).get('shot'):
+                # an add-row with no picture is advice since 2026-12-15, placed after its row
+                assert not s['applicable'] and s['afterRowId'] and s['reason'] == 'The new row has no picture: advice only.', s
+                legacy.add(s['id'])
+            elif s['kind'] in ('change-line', 'change-visual', 'change-overlay', 'remove-row', 'add-row'):
                 assert s['applicable'], f"{task} {s['id']} not placed: {s.get('reason')}"
             elif s['kind'] == 'instruction' and s.get('row') and re.match(r'^(HOOK|BODY|CTA|OFFER|S\d{2} ·)', s['row']):
                 assert s['rowId'], f"{task} {s['id']}: an instruction on a row has no rowId"
         done = 0
         for s in review['suggestions']:
             if s['kind'] == 'instruction': continue
+            if s['id'] in legacy:
+                e, _rc = run('apply-suggestion', '--brief', out, '--suggestion', json.dumps(s))
+                assert e['ok'] is False and e['error']['code'] == 'not_applicable', f"{task} {s['id']}: a half row was inserted"
+                continue
             ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(s)); done += 1
         final = ok('open', '--brief', out)['brief']
         notes.append(f"{task}: {done} applied, {final['facts']['words']} words (was {b['facts']['words']})")
@@ -513,6 +528,580 @@ def t14():
     assert 'the reference runs 1:21 with 177 words' in kv_of(load(os.path.join(out2, 'doc.json')), 'Format')
     return f"{f0['runtimeText']} -> {rt} in HOOK 1's part, HOOK 2 and 3 kept and warned twice; reference figures quiet"
 
+
+# ------------------------------------------------------------------------------------------------ the review guard (2026-12-15)
+# An invented brief, written by the test into its own temp folder (no real brief text): a short drama in two scenes. Two
+# pictures are over the checker's word cap from the start (S01 · 04, S02 · 02), so a renumbering insert has a warning to move.
+SAMPLE_LONG = ('AI · GARDEN · wide, ANNA kneels by the tomato bed with a green watering can, a straw hat on the bench, morning '
+               'sun through the fence slats, bees over the lavender, a red wheelbarrow by the gate, her gloves folded on the path · SYNC')
+
+
+def sample_content():
+    rows = [
+        {'label': 'SCENE 1 — GARDEN', 'shot': 'ANNA and BEN. The sample problem.', 'line': '', 'overlay': ''},
+        {'label': 'S01 · 01', 'shot': 'AI · GARDEN · wide, ANNA waters the beans (silent, 2 s)', 'line': '',
+         'overlay': 'TITLE: A The gardener next door knows a secret. / B Every bean in this row has a story.'},
+        {'label': 'S01 · 02', 'shot': 'AI · GARDEN · medium, ANNA looks up · SYNC', 'line': 'ANNA: Ben, the sample bucket is heavy today.', 'overlay': ''},
+        {'label': 'S01 · 03', 'shot': 'AI · GARDEN · medium, BEN at the fence · SYNC', 'line': 'BEN: I was a park keeper for ten years.', 'overlay': ''},
+        {'label': 'S01 · 04', 'shot': SAMPLE_LONG, 'line': 'ANNA: Then tell me about the purple carrots.', 'overlay': ''},
+        {'label': 'SCENE 2 — PORCH', 'shot': 'ANNA and BEN. The sample answer.', 'line': '', 'overlay': ''},
+        {'label': 'S02 · 01', 'shot': 'AI · PORCH · medium, BEN holds a basket · SYNC', 'line': 'BEN: Purple carrots like loose soil and patience.', 'overlay': ''},
+        {'label': 'S02 · 02', 'shot': SAMPLE_LONG.replace('GARDEN', 'PORCH'), 'line': 'ANNA: Loose soil I can do.', 'overlay': ''},
+        {'label': 'S02 · 03', 'shot': 'AI · PORCH · close, the basket of carrots (silent, 2 s)', 'line': '', 'overlay': ''},
+    ]
+    return {'title': 'SAMPLE-0001_COMP', 'kind': 'drama', 'product': 'Viasox Compression Socks', 'collection': 'Sample collection',
+            'socks': 'A sample pair.', 'format': 'AI drama · 9:16 · Evergreen · about 0:40, 7 clips in 2 scenes',
+            'spec': ['LOOK: Sample look.', 'CUTTING: One row is one clip: 7 clips in 2 scenes.'],
+            'editor_note': ['THE FILM IN ONE LINE: Ben, a park keeper for ten years, tells Anna about purple carrots.'],
+            'duration': '0:40 (34 spoken words, 7 clips; the film ends on S02 · 03)', 'script_note': 'A sample film in 2 scenes.',
+            'rows': rows,
+            'bullets': ['RUNTIME: 34 spoken words in 7 clips, about 0:40.',
+                        "TWO EXPORTS: A 'The gardener next door knows a secret.' · B 'Every bean in this row has a story.'"],
+            'strategy': [{'section': 'Strategy', 'fields': [['Avatar', 'Sample gardeners.'], ['Medium', 'Shortform: AI drama, about 0:40']]}],
+            'cast': ['ANNA: 60, a gardener.', 'BEN: 65, a retired park keeper.'],
+            'sets': ['GARDEN: a sample garden.', 'PORCH: a sample porch.']}
+
+
+def sample_brief(tag, ref_s=1000, skill=None, change=None):
+    """Imports the invented brief (a reference of ref_s seconds: 1000 puts the runtime-against-the-reference line on both
+    sides) into WORK/sample<tag>; skill points it at another copy of the skill's scripts; change(content) alters the
+    invented content first. -> (folder, brief view)"""
+    sys.path.insert(0, HERE)
+    import skilllib
+    src = os.path.join(WORK, f'sample-src{tag}'); os.makedirs(src)
+    c = sample_content()
+    if change: change(c)
+    bl, _db = skilllib.load(skilllib.skill_for_format('ai-drama'), src)
+    with open(os.path.join(src, 'content.json'), 'w', encoding='utf-8') as f: json.dump(c, f, ensure_ascii=False, indent=1)
+    with open(os.path.join(src, 'doc.json'), 'w', encoding='utf-8') as f: json.dump(bl._dialogue_layout(bl.build(c)), f, ensure_ascii=False, indent=2)
+    wk = {'briefs': {c['title']: {'product': 'COMP', 'style': 'Drama', 'medium': 'Shortform', 'angle': 'Sample', 'campaign': 'Evergreen',
+                                  'ref_s': ref_s, 'brand_spoken': 0, 'condition': None, 'drama_pace': [2.5, 0.6]}}}
+    with open(os.path.join(src, 'week.json'), 'w', encoding='utf-8') as f: json.dump(wk, f)
+    out = os.path.join(WORK, f'sample{tag}')
+    d = ok('import-run', '--content', os.path.join(src, 'content.json'), '--doc', os.path.join(src, 'doc.json'),
+           '--week', os.path.join(src, 'week.json'), '--name', 'SAMPLE-0001_COMP', '--format', 'ai-drama', '--out', out)
+    if skill:
+        ed = load(os.path.join(out, 'editor.json')); ed['skill'] = skill
+        with open(os.path.join(out, 'editor.json'), 'w', encoding='utf-8') as f: json.dump(ed, f, ensure_ascii=False, indent=1)
+        d = ok('open', '--brief', out)
+    return out, d['brief']
+
+
+def rows_by_label(b):
+    return {r['label']: r for r in b['rows']}
+
+
+def files_of(folder):
+    return {n: raw(os.path.join(folder, n)) for n in ('content.json', 'doc.json', 'editor.json') if os.path.exists(os.path.join(folder, n))}
+
+
+def write_review(name, sugg):
+    p = os.path.join(WORK, name)
+    with open(p, 'w', encoding='utf-8') as f: json.dump({'suggestions': sugg}, f, ensure_ascii=False)
+    return p
+
+
+@test('15 places: every string outside the table has a unique, readable, stable id (a brief from a run and from a .docx)')
+def t15():
+    out, b = sample_brief('-t15')
+    pl = ok('places', '--brief', out)['places']
+    ids = [p['placeId'] for p in pl]
+    assert len(ids) == len(set(ids)), 'place ids repeat'
+    names = {p['name']: p['placeId'] for p in pl}
+    for n, pid in (('BEFORE YOU EXPORT · TWO EXPORTS', 'bullets[1]'), ('Cast · BEN', 'cast[1]'), ('Strategy · Avatar', 'strategy[0].fields[0]'),
+                   ('Duration', 'duration'), ('Format', 'format'), ('Production Spec · LOOK', 'spec[0]')):
+        assert names.get(n) == pid, f"{n}: {names.get(n)}"
+    assert not any(p['text'] == r['line'] and r['line'] for p in pl for r in b['rows']), 'a script cell is listed as a place'
+    r = rows_by_label(b)['S01 · 02']
+    apply(out, [{'op': 'edit', 'rowId': r['id'], 'field': 'line', 'value': 'ANNA: Ben, the sample bucket is lighter.'}])
+    pl2 = ok('places', '--brief', out)['places']
+    assert [(p['placeId'], p['name']) for p in pl2] == [(p['placeId'], p['name']) for p in pl], 'place ids moved after an edit'
+    exp = ok('export', '--brief', out)['path']
+    out2 = os.path.join(WORK, 'sample-t15-docx')
+    ok('import-docx', '--docx', exp, '--name', 'SAMPLE-0001_COMP', '--out', out2)
+    pd = ok('places', '--brief', out2)['places']
+    assert pd and all(p['placeId'].startswith('tab[') for p in pd) and len({p['placeId'] for p in pd}) == len(pd), [p['placeId'] for p in pd][:5]
+    dn = {p['name'] for p in pd}
+    assert 'Strategy · Avatar' in dn and any(n.startswith('BEFORE YOU EXPORT · TWO EXPORTS') for n in dn), sorted(dn)
+    return f"{len(pl)} places from a run, {len(pd)} from a .docx; ids unique and unchanged by an edit"
+
+
+@test('16 change-place: resolves by place id (or the one place holding the words), applies, undo restores the bytes; a .docx brief too')
+def t16():
+    out, b = sample_brief('-t16')
+    good = {'id': 'p1', 'group': 'g1', 'kind': 'change-place', 'place': 'cast[1]', 'row': 'Cast · BEN', 'current': 'retired park keeper', 'proposed': 'retired garden warden'}
+    moved = dict(good, id='p2', place='cast[0]')                    # wrong place id: the words are in exactly one other place
+    twice = {'id': 'p3', 'kind': 'change-place', 'place': 'format', 'current': ' · ', 'proposed': ' - '}
+    gone = dict(good, id='p4', current='a lighthouse keeper')
+    res = {s['id']: s for s in ok('resolve-suggestions', '--brief', out, '--review', write_review('t16.json', [good, moved, twice, gone]))['suggestions']}
+    assert res['p1']['applicable'] and res['p1']['placeId'] == 'cast[1]' and res['p1']['rowId'] is None, res['p1']
+    assert res['p2']['applicable'] and res['p2']['placeId'] == 'cast[1]', res['p2']
+    assert not res['p3']['applicable'] and 'more than once' in res['p3']['reason'], res['p3']
+    assert not res['p4']['applicable'] and res['p4']['placeId'] is None, res['p4']
+    before = files_of(out)
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(good))
+    assert d['suggestion']['placeId'] == 'cast[1]'
+    assert load(os.path.join(out, 'content.json'))['cast'][1] == 'BEN: 65, a retired garden warden.'
+    assert 'BEN: 65, a retired garden warden.' in json.dumps(load(os.path.join(out, 'doc.json')), ensure_ascii=False), 'doc.json not rebuilt'
+    e, _rc = run('apply-suggestion', '--brief', out, '--suggestion', json.dumps(good))
+    assert e['ok'] is False and e['error']['code'] == 'not_applicable', 'the same words replaced twice'
+    ok('undo', '--brief', out)
+    assert files_of(out) == before, 'undo did not restore the bytes'
+    # a brief from a .docx: the Strategy field is edited in doc.json itself
+    exp = ok('export', '--brief', out)['path']
+    out2 = os.path.join(WORK, 'sample-t16-docx')
+    ok('import-docx', '--docx', exp, '--name', 'SAMPLE-0001_COMP', '--out', out2)
+    pid = next(p['placeId'] for p in ok('places', '--brief', out2)['places'] if p['name'] == 'Strategy · Avatar')
+    before2 = files_of(out2)
+    s = {'id': 'p5', 'kind': 'change-place', 'place': pid, 'current': 'Sample gardeners.', 'proposed': 'Sample gardeners over sixty.'}
+    ok('apply-suggestion', '--brief', out2, '--suggestion', json.dumps(s))
+    assert strategy_value(load(os.path.join(out2, 'doc.json')), 'Avatar') == 'Sample gardeners over sixty.'
+    ok('undo', '--brief', out2)
+    assert files_of(out2) == before2, 'docx undo did not restore the bytes'
+    return 'by id, by the one place holding the words, twice-found and gone words advice; run and .docx briefs, undo exact'
+
+
+@test('17 add-row: a whole row is inserted with its three cells; an accept with a note inserts the row the engine wrote (--row)')
+def t17():
+    out, b = sample_brief('-t17')
+    lab = rows_by_label(b)
+    whole = {'id': 'a1', 'group': 'g1', 'kind': 'add-row', 'afterRow': 'S01 · 02', 'field': 'line', 'current': '',
+             'proposed': 'ANNA: It holds ten litres.', 'cells': {'shot': 'AI · GARDEN · close, the bucket · SYNC', 'line': 'ANNA: It holds ten litres.', 'overlay': 'TEN LITRES'}}
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(whole))
+    rows = d['brief']['rows']
+    i = next(k for k, r in enumerate(rows) if r['id'] == lab['S01 · 02']['id'])
+    nr = rows[i + 1]
+    assert (nr['label'], nr['shot'], nr['line'], nr['overlay']) == ('S01 · 03', whole['cells']['shot'], whole['cells']['line'], 'TEN LITRES'), nr
+    assert next(r for r in rows if r['id'] == lab['S01 · 03']['id'])['label'] == 'S01 · 04', 'the next clip was not renumbered'
+    legacy = {'id': 'a2', 'kind': 'add-row', 'afterRow': 'S02 · 01', 'field': 'line', 'current': '', 'proposed': 'BEN: And a little rain.'}
+    r = ok('resolve-suggestions', '--brief', out, '--review', write_review('t17.json', [legacy]))['suggestions'][0]
+    assert not r['applicable'] and r['reason'] == 'The new row has no picture: advice only.', r
+    row = {'shot': 'AI · PORCH · medium, BEN looks at the sky · SYNC', 'line': 'BEN: And a little rain, now and then.', 'overlay': ''}
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(legacy), '--text', 'ignored', '--row', json.dumps(row))
+    nr = next(x for x in d['brief']['rows'] if x['line'] == row['line'])
+    assert nr['shot'] == row['shot'] and nr['label'] == 'S02 · 02', nr
+    e, _rc = run('apply-suggestion', '--brief', out, '--suggestion', json.dumps(legacy), '--row', json.dumps(dict(row, shot='  ')))
+    assert e['ok'] is False and e['error']['code'] == 'not_applicable', 'a row with no picture was inserted'
+    return 'whole row with picture, line and on-screen text; a legacy add-row is advice; --row inserts the written row'
+
+
+def sample_review(lab):
+    """Invented suggestions for the trial: a term change with its place change (one group), a picture over the word cap, a
+    whole-row insert that renumbers a row already warned about, a changed title the export list still quotes, a legacy
+    add-row, a time-of-day word in a production note (found by its group alone) and two changes that only together make one."""
+    long_pic = lab['S01 · 02']['shot'].replace(' · SYNC', ', the bucket full to the brim with cold water from the old green tap, a robin on the handle, '
+                                               'two trowels and a sieve beside her knees on the warm flagstones · SYNC')
+    return [
+        {'id': 's1', 'group': 'g1', 'kind': 'change-line', 'row': 'S01 · 03', 'field': 'line', 'current': 'BEN: I was a park keeper for ten years.', 'proposed': 'BEN: I was a garden warden for ten years.'},
+        {'id': 's2', 'group': 'g2', 'kind': 'change-visual', 'row': 'S01 · 02', 'field': 'shot', 'current': lab['S01 · 02']['shot'], 'proposed': long_pic},
+        {'id': 's3', 'group': 'g3', 'kind': 'add-row', 'afterRow': 'S02 · 01', 'field': 'line', 'current': '', 'proposed': 'BEN: Water them slowly.',
+         'cells': {'shot': 'AI · PORCH · medium, BEN smiles · SYNC', 'line': 'BEN: Water them slowly.', 'overlay': ''}},
+        {'id': 's4', 'group': 'g4', 'kind': 'change-overlay', 'row': 'S01 · 01', 'field': 'overlay', 'current': lab['S01 · 01']['overlay'],
+         'proposed': lab['S01 · 01']['overlay'].replace('Every bean in this row has a story.', 'Every bean here has a story.')},
+        {'id': 's5', 'group': 'g5', 'kind': 'add-row', 'afterRow': 'S01 · 03', 'field': 'line', 'current': '', 'proposed': 'ANNA: A picture is missing here.'},
+        {'id': 's6', 'group': 'g1', 'kind': 'change-place', 'place': 'cast[1]', 'row': 'Cast · BEN', 'current': 'retired park keeper', 'proposed': 'retired garden warden'},
+        {'id': 's7', 'group': 'g7', 'kind': 'change-place', 'place': 'cast[0]', 'row': 'Cast · ANNA', 'current': 'a gardener.', 'proposed': 'a gardener in the dusk.'},
+        {'id': 's8', 'group': 'g8', 'kind': 'change-place', 'place': 'spec[0]', 'row': 'Production Spec · LOOK', 'current': 'Sample look.', 'proposed': 'Sample first look.'},
+        {'id': 's9', 'group': 'g9', 'kind': 'change-place', 'place': 'spec[0]', 'row': 'Production Spec · LOOK', 'current': 'look.', 'proposed': 'light.'},
+    ]
+
+
+@test('18 trial-suggestions on an invented brief: new hard and soft findings, attributed by row, by group alone and as a combination; the moved row and the runtime-against-the-reference line give nothing new')
+def t18():
+    out, b = sample_brief('-t18')
+    lab = rows_by_label(b)
+    before = files_of(out)
+    t = ok('trial-suggestions', '--brief', out, '--review', write_review('t18.json', sample_review(lab)))
+    assert files_of(out) == before and not os.path.exists(os.path.join(out, 'versions')), 'the trial wrote into the brief folder'
+    assert t['checked'] is True, t.get('error')
+    assert sorted(t['applied']) == ['s1', 's2', 's3', 's4', 's6', 's7', 's8', 's9'], t['applied']
+    assert [x['sid'] for x in t['skipped']] == ['s5'] and t['skipped'][0]['reason'] == 'The new row has no picture: advice only.', t['skipped']
+    new = t['new']
+    hard = [n for n in new if not n['soft']]
+    pic = [n for n in hard if 'picture over 34 words' in n['text']]
+    assert len(pic) == 1 and pic[0]['rowId'] == lab['S01 · 02']['id'] and pic[0]['sids'] == ['s2'] and pic[0]['how'] == 'row' and pic[0]['groups'] == ['g2'], pic
+    moved = lab['S02 · 02']['id']
+    assert not any(n['rowId'] == moved for n in new), [n['text'] for n in new if n['rowId'] == moved]
+    assert not any('of the reference' in n['text'] for n in new), 'the runtime-against-the-reference line was reported'
+    assert any('outside 15% of the reference' in x['text'] for x in t['excluded']), t['excluded']
+    urg = [n for n in hard if 'dusk' in n['text']]
+    assert len(urg) == 1 and urg[0]['rowId'] is None and urg[0]['sids'] == ['s7'] and urg[0]['how'] == 'group', urg
+    combo = [n for n in hard if 'first light' in n['text']]
+    assert len(combo) == 1 and combo[0]['how'] == 'combination' and {'s8', 's9'} <= set(combo[0]['sids']), combo
+    soft = [n for n in new if n['soft']]
+    term = [n for n in soft if n['sids'] == ['s1'] and 'park keeper' in n['text']]
+    assert len(term) == 1 and 'Editor Note · THE FILM IN ONE LINE' in term[0]['text'] and 'Cast · BEN' not in term[0]['text'], term
+    title = [n for n in soft if 'no longer matches what BEFORE YOU EXPORT · TWO EXPORTS quotes' in n['text']]
+    assert len(title) == 1 and title[0]['sids'] == ['s4'] and title[0]['rowId'] == lab['S01 · 01']['id'], title
+    assert all(set(n) >= {'text', 'level', 'rowId', 'sids', 'groups', 'how', 'soft'} for n in new)
+    # --only: one suggestion alone
+    t2 = ok('trial-suggestions', '--brief', out, '--review', write_review('t18.json', sample_review(lab)), '--only', 's3')
+    assert t2['applied'] == ['s3'] and t2['new'] == [], t2['new']
+    return f"{len(hard)} hard (picture by row, a note by its group, a combination), {len(soft)} soft; renumbered row and excluded line quiet"
+
+
+@test('19 the guard: a regressing accept is refused and the brief does not move; a clean one saves; a set is one undo step')
+def t19():
+    out, b = sample_brief('-t19')
+    lab = rows_by_label(b)
+    sugg = {s['id']: s for s in sample_review(lab)}
+    v0 = files_of(out)
+    e, rc = run('apply-suggestion', '--brief', out, '--suggestion', json.dumps(sugg['s2']), '--guard')
+    assert e['ok'] is False and e['error']['code'] == 'would_regress' and rc == 0, e
+    assert any('picture over 34 words' in n['text'] and n['rowId'] == lab['S01 · 02']['id'] for n in e['new']), e['new']
+    assert files_of(out) == v0 and not os.path.exists(os.path.join(out, 'versions')), 'a refused accept moved the brief'
+    # without the guard (Apply anyway) it applies
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(sugg['s2']))
+    assert d['brief']['version'] == 1
+    ok('undo', '--brief', out)
+    assert files_of(out) == v0
+    # a soft finding alone does not block; the answer carries it
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(sugg['s1']), '--guard')
+    assert d['brief']['version'] == 1 and any(n['soft'] and 'park keeper' in n['text'] for n in d['check']['new']), d['check']
+    v1 = files_of(out)
+    # a set: the whole-row insert (renumbers a row already warned about: nothing new) and the place change, one undo step
+    d = ok('apply-suggestions', '--brief', out, '--suggestions', json.dumps([sugg['s6'], sugg['s3']]), '--guard')
+    assert sorted(d['applied']) == ['s3', 's6'] and d['failed'] == [] and d['brief']['version'] == 2, d
+    assert not [n for n in d['check']['new'] if not n['soft']], d['check']['new']
+    assert any(r['line'] == 'BEN: Water them slowly.' for r in d['brief']['rows'])
+    assert load(os.path.join(out, 'content.json'))['cast'][1] == 'BEN: 65, a retired garden warden.'
+    ok('undo', '--brief', out)
+    assert files_of(out) == v1, 'one undo did not take back the whole set'
+    # a set with one regressing member is refused whole
+    e, _rc = run('apply-suggestions', '--brief', out, '--suggestions', json.dumps([sugg['s3'], sugg['s2']]), '--guard')
+    assert e['ok'] is False and e['error']['code'] == 'would_regress' and files_of(out) == v1, e
+    return 'refused with would_regress (bytes unchanged), applied without the guard, soft passes, a set = one undo step'
+
+
+@test('20 a checker that cannot run: the trial says checked: false and the guard refuses; nothing is written')
+def t20():
+    skill = os.path.join(WORK, 'broken-skill')
+    shutil.copytree(os.path.join(SKILLS, 'ai-drama-scripts', 'scripts'), os.path.join(skill, 'scripts'), ignore=shutil.ignore_patterns('__pycache__'))
+    with open(os.path.join(skill, 'scripts', 'check.py'), 'w', encoding='utf-8') as f:
+        f.write("raise RuntimeError('a sample crash')\n")
+    out, b = sample_brief('-t20', skill=skill)
+    lab = rows_by_label(b)
+    sugg = {s['id']: s for s in sample_review(lab)}
+    t = ok('trial-suggestions', '--brief', out, '--review', write_review('t20.json', [sugg['s1']]))
+    assert t['checked'] is False and t.get('error'), t
+    v0 = files_of(out)
+    e, _rc = run('apply-suggestion', '--brief', out, '--suggestion', json.dumps(sugg['s1']), '--guard')
+    assert e['ok'] is False and e['error']['code'] == 'would_regress' and e['checked'] is False, e
+    assert files_of(out) == v0, 'the brief moved'
+    return 'checked: false, never a pass'
+
+
+@test('21 her own words: apply --by strategist records editor.authored; a suggestion on her cell is herWords; delete drops it; undo restores it')
+def t21():
+    out, b = sample_brief('-t21')
+    lab = rows_by_label(b)
+    r = lab['S01 · 02']
+    mine = 'ANNA: Ben, this bucket weighs a ton.'
+    apply_by = lambda ops: ok('apply', '--brief', out, '--ops', '-', '--by', 'strategist', stdin=json.dumps(ops))
+    apply_by([{'op': 'edit', 'rowId': r['id'], 'field': 'line', 'value': mine}])
+    assert load(os.path.join(out, 'editor.json'))['authored'] == {r['id']: {'line': mine}}
+    d = apply_by([{'op': 'insert', 'afterRowId': r['id'], 'row': {'shot': 'AI · GARDEN · close, her hands · SYNC', 'line': 'ANNA: Heavy.', 'overlay': ''}}])
+    new = next(x for x in d['brief']['rows'] if x['line'] == 'ANNA: Heavy.')
+    au = load(os.path.join(out, 'editor.json'))['authored']
+    assert au[new['id']] == {'shot': 'AI · GARDEN · close, her hands · SYNC', 'line': 'ANNA: Heavy.'}, au
+    # a change she did not type is not recorded
+    apply(out, [{'op': 'edit', 'rowId': lab['S01 · 03']['id'], 'field': 'line', 'value': 'BEN: I kept a park for ten years.'}])
+    assert lab['S01 · 03']['id'] not in load(os.path.join(out, 'editor.json'))['authored']
+    sug = [{'id': 'h1', 'kind': 'change-line', 'row': 'S01 · 02', 'field': 'line', 'current': mine, 'proposed': 'ANNA: Ben, this bucket is heavy.'},
+           {'id': 'h2', 'kind': 'change-visual', 'row': 'S01 · 02', 'field': 'shot', 'current': r['shot'], 'proposed': r['shot'] + ' '},
+           {'id': 'h3', 'kind': 'change-line', 'row': 'S01 · 04', 'field': 'line', 'current': 'BEN: I kept a park for ten years.', 'proposed': 'BEN: I ran a park.'}]
+    res = {s['id']: s for s in ok('resolve-suggestions', '--brief', out, '--review', write_review('t21.json', sug))['suggestions']}
+    assert res['h1'].get('herWords') is True and not res['h2'].get('herWords') and not res['h3'].get('herWords'), res
+    before = load(os.path.join(out, 'editor.json'))['authored']
+    apply(out, [{'op': 'delete', 'rowId': new['id']}])
+    assert new['id'] not in load(os.path.join(out, 'editor.json'))['authored'], 'a removed row kept its entry'
+    ok('undo', '--brief', out)
+    assert load(os.path.join(out, 'editor.json'))['authored'] == before, 'undo did not restore her words'
+    e, rc = run('apply', '--brief', out, '--ops', '-', '--by', 'someone')
+    assert e['ok'] is False and rc == 2
+    return 'edit and insert recorded, others not; herWords on her cell only; delete drops, undo restores'
+
+
+@test('22 the real review that left a brief worse (a real brief kept on the Mac, not in the repository): legacy add-rows are advice, the trial reports the over-long pictures and the old words, not the runtime line')
+def t22():
+    # the newest real review that has no .md twin: the one whose edits left a brief worse
+    names = sorted(n[:-len('.REVIEW.json')] for n in os.listdir(os.path.join(FIX, 'reviews')) if n.endswith('.REVIEW.json') and not os.path.exists(os.path.join(FIX, 'reviews', n[:-5] + '.md')))
+    if not names: return 'skipped: fixture not present'
+    task = names[-1]
+    rp = os.path.join(FIX, 'reviews', f'{task}.REVIEW.json')
+    if not (os.path.exists(rp) and os.path.exists(fx(task, 'editor.json'))): return 'skipped: fixture not present'
+    out = os.path.join(WORK, task + '-t22'); os.makedirs(out)
+    for n in ('content.json', 'doc.json', 'editor.json'): shutil.copyfile(fx(task, n), os.path.join(out, n))
+    review = load(rp)
+    legacy = [s['id'] for s in review['suggestions'] if s['kind'] == 'add-row' and not (s.get('cells') or {}).get('shot')]
+    assert legacy, 'the fixture has no add-row without a picture'
+    v0 = files_of(out)
+    t = ok('trial-suggestions', '--brief', out, '--review', rp)
+    assert files_of(out) == v0, 'the trial wrote into the brief'
+    assert t['checked'] is True, t.get('error')
+    sk = {x['sid']: x['reason'] for x in t['skipped']}
+    for sid in legacy:
+        assert sid not in t['applied'] and sk.get(sid) == 'The new row has no picture: advice only.', sid
+    hard = [n for n in t['new'] if not n['soft']]
+    pics = [n for n in hard if re.search(r'picture over \d+ words', n['text'])]
+    assert pics and all(n['how'] == 'row' and len(n['sids']) == 1 for n in pics), pics
+    kinds = {s['id']: s['kind'] for s in review['suggestions']}
+    assert all(kinds[n['sids'][0]] == 'change-visual' for n in pics), 'an over-long picture blamed on a non-picture change'
+    soft = [n for n in t['new'] if n['soft']]
+    left = [n for n in soft if ' was changed in ' in n['text'] and ' but is still in ' in n['text']]
+    assert any('Cast · ' in n['text'] for n in left), [n['text'][:80] for n in left]   # a job title changed in a line, left in the cast note
+    assert any('BEFORE YOU EXPORT · ' in n['text'] for n in left), 'no title left in the export list'
+    title = [n for n in soft if 'no longer matches what BEFORE YOU EXPORT · ' in n['text']]
+    assert title and all(kinds[s] == 'change-overlay' for n in title for s in n['sids']), title
+    assert not any('of the reference' in n['text'] for n in t['new']), 'the runtime-against-the-reference line was reported'
+    return f"{len(legacy)} legacy add-rows advice; {len(pics)} over-long pictures; {len(left)} old-words and {len(title)} title findings; runtime line quiet"
+
+
+@test('23 a statement already out of date before a change (it states another figure) is never a new problem: the guard applies, the next change too, the trial flags nothing')
+def t23():
+    def stale(c): c['duration'] = '0:40 (30 spoken words, 7 clips; the film ends on S02 · 03)'   # the script has 34
+    out, b = sample_brief('-t23', change=stale)
+    s1 = {'id': 'x1', 'group': 'g1', 'kind': 'change-line', 'row': 'S01 · 03', 'field': 'line', 'current': 'BEN: I was a park keeper for ten years.', 'proposed': 'BEN: I kept the park for ten years.'}
+    s2 = {'id': 'x2', 'group': 'g2', 'kind': 'change-line', 'row': 'S02 · 02', 'field': 'line', 'current': 'ANNA: Loose soil I can do.', 'proposed': 'ANNA: Loose soil I can surely do.'}
+    t = ok('trial-suggestions', '--brief', out, '--review', write_review('t23.json', [s1, s2]))
+    assert not [n for n in t['new'] if 'states a word count' in n['text']], t['new']
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(s1), '--guard')
+    assert d['brief']['version'] == 1
+    stored = [w['text'] for w in load(os.path.join(out, 'editor.json'))['warnings'] if 'states a word count' in w['text']]
+    assert stored and all('staleBefore' not in w for w in load(os.path.join(out, 'editor.json'))['warnings']), stored
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(s2), '--guard')
+    assert d['brief']['version'] == 2, 'the second word change was refused for the same old statement'
+    # a statement that was in date is still brought up to date (nothing to warn about): the sample brief as made
+    out2, _b = sample_brief('-t23b')
+    d = ok('apply-suggestion', '--brief', out2, '--suggestion', json.dumps(s1), '--guard')
+    assert '33 spoken words' in load(os.path.join(out2, 'content.json'))['duration'], load(os.path.join(out2, 'content.json'))['duration']
+    return 'stale-before statement quiet in the trial and the guard, twice; an in-date one is rewritten'
+
+
+@test('24 a change-line whose quoted words she has since changed is never applied as written (her words stay); with a rewrite (--text) it is')
+def t24():
+    out, b = sample_brief('-t24')
+    lab = rows_by_label(b)
+    rid = lab['S01 · 03']['id']
+    mine = 'BEN: Twelve years I kept that park.'
+    ok('apply', '--brief', out, '--ops', '-', '--by', 'strategist', stdin=json.dumps([{'op': 'edit', 'rowId': rid, 'field': 'line', 'value': mine}]))
+    a = {'id': 'a1', 'group': 'g', 'kind': 'change-line', 'row': 'S01 · 03', 'rowId': rid, 'applicable': True, 'field': 'line',
+         'current': 'BEN: I was a park keeper for ten years.', 'proposed': 'BEN: I was a garden warden for ten years.'}
+    c = {'id': 'a2', 'group': 'g', 'kind': 'change-place', 'place': 'cast[1]', 'row': 'Cast · BEN', 'current': 'retired park keeper', 'proposed': 'retired garden warden'}
+    v0 = files_of(out)
+    for args in (['apply-suggestion', '--suggestion', json.dumps(a), '--guard'], ['apply-suggestion', '--suggestion', json.dumps(a)]):
+        e, _rc = run(args[0], '--brief', out, *args[1:])
+        assert e['ok'] is False and e['error']['code'] == 'not_applicable', e
+    assert files_of(out) == v0
+    d = ok('apply-suggestions', '--brief', out, '--suggestions', json.dumps([a, c]), '--guard')
+    assert d['applied'] == ['a2'] and [x['sid'] for x in d['failed']] == ['a1'], d
+    row = next(r for r in d['brief']['rows'] if r['id'] == rid)
+    assert row['line'] == mine, row['line']
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(a), '--text', 'BEN: Twelve years I kept that garden.')
+    assert next(r for r in d['brief']['rows'] if r['id'] == rid)['line'] == 'BEN: Twelve years I kept that garden.'
+    return 'refused as written (guarded and not), left out of a set, applied with a rewrite'
+
+
+@test('25 rows added after the same row keep the order the review gave them (a set and the trial)')
+def t25():
+    out, b = sample_brief('-t25')
+    mk = lambda i, who, line: {'id': i, 'group': 'g', 'kind': 'add-row', 'afterRow': 'S02 · 01', 'field': 'line', 'proposed': line,
+                                'cells': {'shot': f'AI · PORCH · medium, {who} nods · SYNC', 'line': line, 'overlay': ''}}
+    sugg = [mk('n1', 'BEN', 'BEN: First.'), mk('n2', 'ANNA', 'ANNA: Second.'), mk('n3', 'BEN', 'BEN: Third.')]
+    d = ok('apply-suggestions', '--brief', out, '--suggestions', json.dumps(sugg))
+    lines = [r['line'] for r in d['brief']['rows'] if r['label'].startswith('S02')]
+    assert lines[:4] == ['BEN: Purple carrots like loose soil and patience.', 'BEN: First.', 'ANNA: Second.', 'BEN: Third.'], lines
+    sys.path.insert(0, HERE)
+    import brief_model as bm, suggestions as sg, trial as tr
+    out2, _b = sample_brief('-t25b')
+    br = bm.Brief(out2)
+    tr.run_steps(br, [(sg.resolve_one(br, x), {}) for x in sugg])
+    lines = [r['line'] for r in br.rows if r['label'].startswith('S02')]
+    assert lines[1:4] == ['BEN: First.', 'ANNA: Second.', 'BEN: Third.'], lines
+    return 'three adds after one row read First, Second, Third'
+
+
+@test('26 a longer film after review edits is not a new problem (her ruling): a runtime above its window is left out; one below it still counts')
+def t26():
+    sys.path.insert(0, HERE)
+    import trial as tr
+    assert tr.is_excluded('runtime 0:41 is outside 15% of the reference 0:30 (the reference is a guide: judge it)')
+    assert tr.is_excluded('runtime 98 s is outside the window 48-90 s')
+    assert not tr.is_excluded('runtime 30 s is outside the window 48-90 s'), 'a film below its window was left out'
+    assert not tr.is_excluded('runtime 16:10 is outside 3:00-15:00'), "the drama's own bounds were left out"
+    assert not tr.is_excluded('the voice alone (95 s) runs longer than the stated runtime (80 s)')
+
+    class Fake:   # a non-drama brief near the top of its window: the add-row pushes it over
+        def __init__(self, secs):
+            self.ids, self.rows, self.secs = ['r1'], [{'label': 'BODY 1'}], secs
+        def check_lines(self):
+            out = [{'rowId': None, 'level': 'judge', 'text': 'the Duration states no pace'}]
+            if not (48 <= self.secs <= 90): out.append({'rowId': None, 'level': 'problem', 'text': f'runtime {self.secs} s is outside the window 48-90 s'})
+            return out, None
+    before, *_ = tr.check_state(Fake(88))
+    longer, _c, excl, _e = tr.check_state(Fake(97))
+    new, _f = tr.compare(before, longer)
+    assert new == [] and excl and 'outside the window' in excl[0]['text'], (new, excl)
+    shorter, *_ = tr.check_state(Fake(40))
+    new, _f = tr.compare(before, shorter)
+    assert [n['text'] for n in new] == ['runtime 40 s is outside the window 48-90 s'], new
+    return 'over the window left out, under it counted, drama bounds and the voice line kept'
+
+
+def first_runtime_s(t):
+    m, s = t.split(':')
+    return int(m) * 60 + int(s)
+
+
+@test("27 the reference's length is never rewritten: the film's own runtime passes through it and out the other side, the Adaptation Note keeps it")
+def t27():
+    note = 'Reference: a sample garden film about a neighbour and his carrots (0:41). Kept: the bucket and the fence.'
+
+    def adapt(c):
+        c['strategy'].append({'section': 'Adaptation', 'fields': [['Adaptation Note', note]]})
+        c['bullets'][0] = "RUNTIME: 34 spoken words in 7 clips, about 0:40 at this film's pace (reference 0:41)."
+    out, b = sample_brief('-t27', ref_s=41, change=adapt)
+    assert b['facts']['runtimeText'] == '0:40', b['facts']
+    rid = rows_by_label(b)['S01 · 02']['id']
+    line, seen = 'ANNA: Ben, the sample bucket is heavy today', []
+    for word in 'and the water is cold and the tap is slow and my back is sore today'.split():
+        line += f' {word}'
+        d = apply(out, [{'op': 'edit', 'rowId': rid, 'field': 'line', 'value': line + '.'}])
+        rt = d['brief']['facts']['runtimeText']
+        if rt not in seen: seen.append(rt)
+        c = load(os.path.join(out, 'content.json'))
+        adaptation = c['strategy'][-1]['fields'][0][1]
+        assert adaptation == note, f"at {rt} the Adaptation Note became: {adaptation}"
+        assert c['bullets'][0].endswith('(reference 0:41).') and f'about {rt} at' in c['bullets'][0], c['bullets'][0]
+        assert c['duration'].startswith(rt + ' '), (rt, c['duration'])
+        assert c['strategy'][0]['fields'][1][1].endswith(f'about {rt}'), c['strategy'][0]['fields'][1]
+        warned = [w['text'] for w in d['brief']['warnings'] if 'Adaptation' in w['text'] or 'still says 0:41' in w['text']]
+        assert not warned, warned
+        if first_runtime_s(rt) >= 43: break
+    assert '0:41' in seen and first_runtime_s(seen[-1]) > 41, seen
+    return f"runtime went {' -> '.join(seen)}; the Adaptation Note and '(reference 0:41)' kept, the brief's own figures followed"
+
+
+@test("28 three new rows accepted one at a time from a finished review's stored list: two after one row keep the review's order, the third lands after the row that held its label when the review ran")
+def t28():
+    out, b = sample_brief('-t28')
+    lab = rows_by_label(b)
+    mk = lambda i, after, who, line: {'id': i, 'group': 'g', 'kind': 'add-row', 'afterRow': after, 'field': 'line', 'current': '', 'proposed': line,
+                                       'cells': {'shot': f'AI · GARDEN · medium, {who} nods · SYNC', 'line': line, 'overlay': ''}}
+    review = [mk('n1', 'S01 · 02', 'BEN', 'BEN: First of two.'), mk('n2', 'S01 · 02', 'ANNA', 'ANNA: Second of two.'),
+              mk('n3', 'S01 · 04', 'BEN', 'BEN: After the purple carrots.')]
+    # what a finished review keeps (resolved.json): each placed by row id, state open
+    stored = [dict(s, state='open') for s in ok('resolve-suggestions', '--brief', out, '--review', write_review('t28.json', review))['suggestions']]
+    by = {s['id']: s for s in stored}
+    assert by['n3']['afterRowId'] == lab['S01 · 04']['id'], by['n3']
+    d1 = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(by['n1']), '--guard')
+    assert len(d1['added']) == 1, d1.get('added')
+    # the second after the same row: the engine names the row the first one became
+    d2 = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(by['n2']), '--after-rows', json.dumps(d1['added']), '--guard')
+    d3 = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(by['n3']), '--guard')
+    rows = d3['brief']['rows']
+    lines = [r['line'] for r in rows]
+    i2 = next(k for k, r in enumerate(rows) if r['id'] == lab['S01 · 02']['id'])
+    assert lines[i2 + 1:i2 + 3] == ['BEN: First of two.', 'ANNA: Second of two.'], lines[i2:i2 + 4]
+    i4 = next(k for k, r in enumerate(rows) if r['id'] == lab['S01 · 04']['id'])
+    assert lines[i4 + 1] == 'BEN: After the purple carrots.', lines[i4:i4 + 2]
+    assert rows[i4]['label'] == 'S01 · 06' and rows[i4 + 1]['label'] == 'S01 · 07', [r['label'] for r in rows[i4:i4 + 2]]
+    # three undo steps
+    for _ in range(3): ok('undo', '--brief', out)
+    assert [r['line'] for r in ok('open', '--brief', out)['brief']['rows']] == [r['line'] for r in b['rows']]
+    # without the earlier row named, a second add after the same row goes in above the first (the fault the engine now avoids)
+    out2, _b = sample_brief('-t28b')
+    ok('apply-suggestion', '--brief', out2, '--suggestion', json.dumps(by['n1']))
+    d = ok('apply-suggestion', '--brief', out2, '--suggestion', json.dumps(by['n2']))
+    l2 = [r['line'] for r in d['brief']['rows']]
+    assert l2.index('ANNA: Second of two.') < l2.index('BEN: First of two.')
+    return "First, Second after S01 · 02; the third after the row once labelled S01 · 04 (now S01 · 06); three undo steps"
+
+
+@test("29 a card outside the table carried out by the engine (--places): replacements and new list entries in one undo step; every bad answer refused with the brief unmoved; add-text never through apply")
+def t29():
+    out, b = sample_brief('-t29')
+    v0 = files_of(out)
+    sug = {'id': 'o1', 'group': 'g', 'kind': 'instruction', 'row': 'Sets', 'current': '', 'proposed': '', 'instruction': 'Add a shed set, and a gardener to the cast.'}
+    answer = {'changes': [{'placeId': 'sets[0]', 'current': 'a sample garden.', 'value': 'a sample garden with a shed.'},
+                          {'placeId': 'spec[1]', 'current': '7 clips in 2 scenes', 'value': '7 clips in 2 scenes, one shed'}],
+              'adds': [{'afterPlace': 'sets[1]', 'value': 'SHED: a sample shed.'}, {'afterPlace': 'cast[1]', 'value': 'CARL: 70, a sample gardener.'},
+                       {'afterPlace': 'sets[1]', 'value': 'LANE: a sample lane.'}]}
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(sug), '--places', json.dumps(answer), '--guard')
+    c = load(os.path.join(out, 'content.json'))
+    assert c['sets'] == ['GARDEN: a sample garden with a shed.', 'PORCH: a sample porch.', 'SHED: a sample shed.', 'LANE: a sample lane.'], c['sets']
+    assert c['cast'][2] == 'CARL: 70, a sample gardener.' and c['spec'][1].endswith('one shed.'), (c['cast'], c['spec'])
+    assert 'SHED: a sample shed.' in json.dumps(load(os.path.join(out, 'doc.json')), ensure_ascii=False), 'doc.json not rebuilt'
+    assert d['brief']['version'] == 1 and d['added'] == []
+    names = {p['name'] for p in ok('places', '--brief', out)['places']}
+    assert 'Sets · SHED' in names and 'Cast · CARL' in names, sorted(names)
+    ok('undo', '--brief', out)
+    assert files_of(out) == v0, 'one undo did not take the whole answer back'
+    bad = [({'changes': [{'placeId': 'sets[9]', 'current': 'x', 'value': 'y'}]}, 'not in the brief'),
+           ({'changes': [{'placeId': 'format', 'current': ' · ', 'value': ' - '}]}, 'more than once'),
+           ({'changes': [{'placeId': 'sets[0]', 'current': 'a lighthouse', 'value': 'y'}]}, 'in that place'),
+           ({'changes': [{'placeId': 'sets[0]', 'current': 'a sample garden.', 'value': 'a'}] * 2}, 'twice'),
+           ({'changes': [{'placeId': 'sets[0]', 'current': 'a', 'value': 'b'}] * 13}, 'more than 12'),
+           ({'changes': [{'placeId': 'sets[0]', 'current': 'a sample garden.', 'value': 'x' * 4001}]}, 'too long'),
+           ({'adds': [{'afterPlace': 'strategy[0].fields[0]', 'value': 'New field.'}]}, 'only follow an entry of a list'),
+           ({'adds': [{'afterPlace': 'duration', 'value': 'More.'}]}, 'only follow an entry of a list'),
+           ({'adds': [{'afterPlace': 'sets[0]', 'value': '  '}]}, 'missing its place or its words'),
+           ({'changes': [], 'adds': []}, 'changes nothing'),
+           # the second change's words are gone once the first has run: nothing of the first stays
+           ({'changes': [{'placeId': 'sets[0]', 'current': 'a sample garden.', 'value': 'a field.'},
+                         {'placeId': 'sets[0]', 'current': 'sample garden', 'value': 'meadow'}]}, 'overlap'),
+           # the first change doubles the words the second replaces
+           ({'changes': [{'placeId': 'sets[0]', 'current': 'GARDEN:', 'value': 'GARDEN: a sample garden. Also'},
+                         {'placeId': 'sets[0]', 'current': 'a sample garden.', 'value': 'a field.'}]}, 'overlap'),
+           # the figures the brief works out itself: the Duration's runtime, the RUNTIME note's word count
+           ({'changes': [{'placeId': 'duration', 'current': '0:40 (', 'value': '4:00 ('}]}, 'works out'),
+           ({'changes': [{'placeId': 'bullets[0]', 'current': '34 spoken words', 'value': '12 spoken words'}]}, 'works out')]
+    for ans, why in bad:
+        for g in (['--guard'], []):
+            e, _rc = run('apply-suggestion', '--brief', out, '--suggestion', json.dumps(sug), '--places', json.dumps(ans), *g)
+            assert e['ok'] is False and e['error']['code'] in ('not_applicable', 'bad_op') and why in e['error']['message'], (why, e)
+            assert files_of(out) == v0, f'a refused answer moved the brief ({why})'
+    # words around those figures may change: the figures stay as they are
+    d = ok('apply-suggestion', '--brief', out, '--suggestion', json.dumps(sug), '--places', json.dumps({'changes': [{'placeId': 'duration', 'current': 'the film ends on', 'value': 'the film closes on'}]}))
+    assert load(os.path.join(out, 'content.json'))['duration'].startswith('0:40 (34 spoken words'), load(os.path.join(out, 'content.json'))['duration']
+    ok('undo', '--brief', out)
+    assert files_of(out) == v0
+    e, _rc = run('apply', '--brief', out, '--ops', json.dumps([{'op': 'add-text', 'afterPlace': 'sets[0]', 'value': 'SHED: x.'}]))
+    assert e['ok'] is False and e['error']['code'] == 'bad_op', e
+    # a .docx brief: a new note in the export list
+    exp = ok('export', '--brief', out)['path']
+    out2 = os.path.join(WORK, 'sample-t29-docx')
+    ok('import-docx', '--docx', exp, '--name', 'SAMPLE-0001_COMP', '--out', out2)
+    pid = next(p['placeId'] for p in ok('places', '--brief', out2)['places'] if p['name'].startswith('BEFORE YOU EXPORT · TWO EXPORTS'))
+    d = ok('apply-suggestion', '--brief', out2, '--suggestion', json.dumps(sug), '--places', json.dumps({'adds': [{'afterPlace': pid, 'value': 'SQUARE: a sample 1:1 cut.'}]}))
+    texts = [p['text'] for p in ok('places', '--brief', out2)['places']]
+    assert 'SQUARE: a sample 1:1 cut.' in texts and d['brief']['version'] == 1, texts
+    return 'two replacements and three new entries (two after one set, in the given order) in one step; 14 bad answers refused both ways; add-text refused by apply; a .docx note added'
+
+
+
+@test("30 a brief whose own runtime equals the reference's length: its own runtime stated with no word of the reference still follows the film; the reference's length in the Adaptation Note stays")
+def t30():
+    note = 'Reference: a sample garden film about a neighbour and his carrots (0:40). Kept: the bucket and the fence.'
+
+    def adapt(c):
+        c['strategy'].append({'section': 'Adaptation', 'fields': [['Adaptation Note', note]]})
+        c['strategy'][0]['fields'][1][1] = 'Shortform: AI drama, 0:40'   # the brief's own runtime, no "about"
+    out, b = sample_brief('-t30', ref_s=40, change=adapt)
+    assert b['facts']['runtimeText'] == '0:40', b['facts']
+    rid = rows_by_label(b)['S01 · 02']['id']
+    line = 'ANNA: Ben, the sample bucket is heavy today'
+    for word in 'and the water is cold and the tap is slow'.split():
+        line += f' {word}'
+        d = apply(out, [{'op': 'edit', 'rowId': rid, 'field': 'line', 'value': line + '.'}])
+        rt = d['brief']['facts']['runtimeText']
+        if rt != '0:40': break
+    assert rt != '0:40', 'the runtime never moved'
+    c = load(os.path.join(out, 'content.json'))
+    assert c['strategy'][0]['fields'][1][1] == f'Shortform: AI drama, {rt}', c['strategy'][0]['fields'][1]
+    assert c['strategy'][-1]['fields'][0][1] == note, c['strategy'][-1]['fields'][0][1]
+    assert c['duration'].startswith(rt + ' '), c['duration']
+    return f"runtime 0:40 -> {rt} with ref_s 0:40: the Medium followed, the Adaptation Note kept (0:40)"
 
 if __name__ == '__main__':
     failed = [r for r in results if not r[1]]

@@ -33,6 +33,8 @@ import type {
   RegenResult,
   Review,
   ReviewSuggestion,
+  SetAction,
+  SetResult,
   SuggestionAction,
   SuggestionResult,
   UndoResult,
@@ -63,6 +65,8 @@ export const ENGINE_TIMEOUTS = {
   export: 120_000,
   /** Sending a reference: the engine downloads a library video at once (it allows itself three minutes for that). */
   reference: 300_000,
+  /** An accept as written: the engine checks the brief before and after the change. */
+  accept: 120_000,
   /** Regenerate and accept-with-note answer when the engine is done: a generous ceiling only. */
   long: 900_000,
 } as const;
@@ -503,14 +507,20 @@ export function createEngineClient({ baseUrl, token, fetchImpl }: EngineClientOp
       return readEvents(`/reviews/${seg(id)}/events`, onEvent, signal, opts);
     },
 
-    /** POST /reviews/:id/suggestions/:sid: accept (with or without her note), dismiss, or reopen a dismissed one. */
+    /**
+     * POST /reviews/:id/suggestions/:sid: accept (with or without her note, or with override: true for
+     * "Apply anyway"), done (handled by her, nothing changed), dismiss, or reopen a dismissed or done one. A
+     * change that would add a problem to the brief is refused: an EngineError with code 'would_regress' and the
+     * list in `problems` (regressProblems(err)). "Apply it" on a card outside the table that finds nothing to
+     * change is refused with 'nothing_to_change' and the sentence of what she has to do as its message.
+     */
     async resolveSuggestion(reviewId: string, suggestionId: string, action: SuggestionAction, signal?: AbortSignal): Promise<SuggestionResult> {
-      const withNote = action.action === 'accept' && Boolean(action.instruction?.trim());
       const res = await post(
         `/reviews/${seg(reviewId)}/suggestions/${seg(suggestionId)}`,
         action,
         signal,
-        withNote ? ENGINE_TIMEOUTS.long : ENGINE_TIMEOUTS.write,
+        // An accept may run the engine too: a card outside the table is carried out by it, with a note or without.
+        action.action === 'accept' ? ENGINE_TIMEOUTS.long : ENGINE_TIMEOUTS.write,
       );
       const brief = unwrap<Brief>(res, 'brief');
       if (!isRecord(res) || !isRecord(res.suggestion)) {
@@ -518,6 +528,22 @@ export function createEngineClient({ baseUrl, token, fetchImpl }: EngineClientOp
       }
       const changed = Array.isArray(res.changed) ? res.changed.filter((c): c is string => typeof c === 'string') : [];
       return { brief, suggestion: res.suggestion as unknown as ReviewSuggestion, changed };
+    },
+
+    /**
+     * POST /reviews/:id/sets/:group: accepts a whole set (one finding's suggestions) in the safe order, with
+     * one check and one undo step. Refused like a single accept ('would_regress' with the list); override
+     * skips the check.
+     */
+    async acceptSuggestionSet(reviewId: string, group: string, action: SetAction = { action: 'accept' }, signal?: AbortSignal): Promise<SetResult> {
+      const res = await post(`/reviews/${seg(reviewId)}/sets/${seg(group)}`, action, signal, ENGINE_TIMEOUTS.accept);
+      const brief = unwrap<Brief>(res, 'brief');
+      if (!isRecord(res) || !Array.isArray(res.suggestions)) {
+        throw new EngineError('failed', 'The engine did not say what happened to the suggestions. Open the review again.');
+      }
+      const suggestions = res.suggestions.filter((x): x is ReviewSuggestion => isRecord(x) && typeof x.id === 'string');
+      const changed = Array.isArray(res.changed) ? res.changed.filter((c): c is string => typeof c === 'string') : [];
+      return { brief, suggestions, changed };
     },
   };
 }

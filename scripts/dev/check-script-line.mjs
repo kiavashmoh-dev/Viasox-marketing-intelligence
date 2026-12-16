@@ -118,7 +118,8 @@ try {
     sug('a', 'f1', 'remove-row', 'r36'),
     sug('b', 'f1', 'change-line', 'r31', { current: 'Two.', proposed: 'JUNE: Two, and Five.' }),
     sug('c', 'f1', 'remove-row', 'r32'),
-    sug('d', 'f1', 'add-row', 'r32', { proposed: 'JUNE: New.' }),
+    // An added row goes in as written only as a whole row, with its picture (cells.shot).
+    sug('d', 'f1', 'add-row', 'r32', { proposed: 'JUNE: New.', cells: { shot: 'AI close', line: 'JUNE: New.', overlay: '' } }),
     sug('e', 'f2', 'change-line', 'r30', { current: 'One.', proposed: 'JUNE: Uno.' }),
     sug('f', '', 'change-line', 'r35', { current: 'Four.', proposed: 'JUNE: Cuatro.' }),
   ];
@@ -148,6 +149,10 @@ try {
     ];
     const p = placeSuggestions(brief, two, { rank: 'all', openOnly: false });
     assert.deepEqual([...p.sets.values()][0].names, ['S02 · 30 script line', 'S02 · 30 visual', 'S02 · 31']);
+  });
+  check('an added row with words only (no picture) is not counted', () => {
+    const p = placeSuggestions(brief, list.map((s) => (s.id === 'd' ? { ...s, cells: undefined } : s)), { rank: 'all', openOnly: false });
+    assert.equal([...p.sets.values()][0].acceptable, 3);
   });
   check('a member whose words are gone is not counted', () => {
     const p = placeSuggestions(brief, list.map((s) => (s.id === 'b' ? { ...s, current: 'Gone.' } : s)), { rank: 'all', openOnly: false });

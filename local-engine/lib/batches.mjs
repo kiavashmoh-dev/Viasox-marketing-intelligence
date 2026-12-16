@@ -10,11 +10,13 @@ import { render, dataBlock } from './prompts.mjs';
 import { FORMATS, isFormat, skillFor } from './formats.mjs';
 import { refFiles } from './references.mjs';
 import { importRun } from './briefs.mjs';
+import { superviseDelivery, supervisorState, supervisorSkillDir, recordFile } from './supervise.mjs';
 import { runPlace } from './engine/index.mjs';
 
 const STAGES = new Set(['queued', 'reference', 'planning', 'writing', 'reviewing', 'delivered', 'question', 'failed']);
 const POLL_MS = 700;
 const KEEP_LINES = 8;
+const SUPERVISING = 'The supervisor is checking the brief.';
 const live = new Map(); // batchId → { queue: [], running: job|null, controller }
 
 const stateFile = (ctx, id) => path.join(ctx.ws.batchDir(id), 'state.json');
@@ -121,13 +123,24 @@ function settle(ctx, id) {
   if (s.status !== prev || s.status === 'done') batchEvents(ctx, id).emit(s.status === 'waiting' ? 'waiting' : 'done', { status: s.status, delivered: s.tasks.filter((t) => t.status === 'delivered').length, tasks: s.tasks.map((t) => ({ name: t.name, status: t.status, briefId: t.briefId })) });
 }
 
+const NOT_INSTALLED_LINE = 'The supervisor skill is not installed on this Mac, so this run makes no supervisor stops. Say so in `00-INDEX.md` ("The supervisor\'s gates were skipped: the skill is not installed."), and go on with the skill\'s own route.';
+
 // The batch prompt for one skill's tasks (a first run, or a fresh run after a resume was refused).
-function batchPrompt(ctx, dir, skill, tasks, req) {
-  return render('batch.md', {
-    skill, skillDir: path.join(ctx.cfg.skillsDir, skill), skillsDir: ctx.cfg.skillsDir, batchDir: dir,
+export function batchPrompt(ctx, dir, skill, tasks, req) {
+  const st = supervisorState(ctx.cfg);
+  const svDir = supervisorSkillDir(ctx.cfg);
+  const text = render('batch.md', {
+    skill, skillDir: path.join(ctx.cfg.skillsDir, skill), skillsDir: ctx.cfg.skillsDir, batchDir: dir, supervisorSkillDir: svDir, recordFile: recordFile(ctx.cfg),
+    supervisorStatus: st.on ? `The supervisor skill is installed at \`${svDir}\`.` : NOT_INSTALLED_LINE,
     tasks: dataBlock('the tasks', tasks.map((t) => `- ${t.name} · ${t.format} · product: ${t.product || '—'} · medium: ${t.medium || '—'} · angle: ${t.angle || '—'} · awareness: ${t.awareness || '—'} · reference: ${t.reference ? `refs/${t.refId}/ (${t.reference.title || 'untitled'})` : 'none'}`).join('\n')),
     note: dataBlock('the strategist\'s note', req.note || '(no note this week)'),
   });
+  // supervisor.enabled false: the section is left out and the run is as it was before the supervisor. The
+  // skill not installed: the section is left out too, all but its one status line (its rules name rulings
+  // that never come).
+  if (st.why === 'off') return text.replace(/\n<!-- supervisor:start -->[\s\S]*?<!-- supervisor:end -->\n/, '\n');
+  if (st.why === 'missing') return text.replace(/\n<!-- supervisor:start -->[\s\S]*?<!-- supervisor:end -->\n/, () => `\n## The supervisor\n\n${NOT_INSTALLED_LINE}\n`);
+  return text.replace(/\n?<!-- supervisor:(start|end) -->\n?/g, '\n');
 }
 
 // The "go on from what is there" paragraph: the whole prompt of a resumed retry, appended to the batch
@@ -137,6 +150,7 @@ function retryPrompt(dir, skill, names, reason) {
 }
 
 async function runJob(ctx, id, job, signal) {
+  if (job.kind === 'supervise') return superviseJob(ctx, id, job, signal);
   const dir = ctx.ws.batchDir(id);
   let s = load(ctx, id);
   const group = s.groups.find((g) => g.skill === job.skill);
@@ -152,7 +166,7 @@ async function runJob(ctx, id, job, signal) {
     group.status = 'running';
   } else if (job.kind === 'retry') {
     // Goes on from where the earlier run stopped: its session resumed, or (with no session) a fresh run.
-    const open = s.tasks.filter((t) => group.tasks.includes(t.name) && t.status !== 'delivered').map((t) => t.name);
+    const open = s.tasks.filter((t) => group.tasks.includes(t.name) && t.status !== 'delivered' && !t.briefId).map((t) => t.name);
     const again = retryPrompt(dir, job.skill, open, job.reason);
     hint = { tasks: tasks.filter((t) => open.includes(t.name)).map((t) => ({ name: t.name, formatId: t.formatId })), skill: job.skill, totalTasks: s.tasks.length };
     if (group.sessionId) { resume = group.sessionId; prompt = again; purpose = 'retry'; }
@@ -204,7 +218,7 @@ async function runJob(ctx, id, job, signal) {
   const why = r.stopReason || null;
   let endedEarly = false;
   for (const t of s.tasks.filter((x) => g.tasks.includes(x.name))) {
-    if (t.status === 'delivered' || t.status === 'failed') continue;
+    if (t.status === 'delivered' || t.status === 'failed' || t.briefId) continue; // briefId: imported, being supervised
     const d = doneBy.get(t.name);
     if (t.status === 'question' || d?.status === 'question') { setStatus(ctx, s, t, 'question'); continue; }
     if (r.cancelled) setStatus(ctx, s, t, 'failed', 'Stopped.');
@@ -225,6 +239,22 @@ async function runJob(ctx, id, job, signal) {
   s.updatedAt = nowIso();
   save(ctx, s);
   if (r.ok && job.kind === 'run' && r.resultText) events.emit('progress', { task: null, stage: null, line: str(r.resultText, 600) });
+}
+
+// The supervisor's pass on one delivered brief (lib/supervise.mjs). Whatever happens, the task ends delivered.
+async function superviseJob(ctx, id, job, signal) {
+  const s0 = load(ctx, id);
+  const t0 = s0?.tasks.find((x) => x.name === job.task);
+  if (!t0 || !t0.supervising) return; // stopped or recovered meanwhile
+  const sv = await superviseDelivery(ctx, { batchId: id, task: job.task, briefId: job.briefId, formatId: job.formatId, signal })
+    .catch((e) => { console.error('[supervise]', e); return { ran: false, line: `Delivered. Not supervised: ${e.message}` }; });
+  const s = load(ctx, id);
+  const tt = s.tasks.find((x) => x.name === job.task);
+  if (!tt || !tt.supervising) return; // the batch was stopped meanwhile: its task is already delivered
+  delete tt.supervising;
+  setStatus(ctx, s, tt, 'delivered', sv?.line || 'Delivered. The brief is ready to open.');
+  s.updatedAt = nowIso();
+  save(ctx, s);
 }
 
 function setStatus(ctx, s, t, status, line) {
@@ -264,7 +294,7 @@ function poll(ctx, id) {
           if (!task) continue;
           if (line) { task.lines.push(line); task.lines = task.lines.slice(-KEEP_LINES); }
           if (stage === 'delivered') { task.pending = { content: p.content, doc: p.doc, week: p.week }; continue; }
-          if (stage && task.status !== 'delivered' && task.status !== stage) {
+          if (stage && task.status !== 'delivered' && !task.briefId && task.status !== stage) {
             task.status = stage;
             if (stage === 'failed') task.error = line || 'Failed.';
             events.emit('status', { task: task.name, status: stage });
@@ -280,7 +310,7 @@ function poll(ctx, id) {
     const entry = { id: str(item.id, 40), task: task ? task.name : null, question: str(item.question, 1000), options: Array.isArray(item.options) ? item.options.slice(0, 6).map((o) => str(o, 200)) : [], answered: false, answer: null, askedAt: nowIso() };
     s.questions.push(entry); dirty = true;
     events.emit('question', { id: entry.id, task: entry.task, question: entry.question, options: entry.options });
-    if (task && task.status !== 'delivered') { task.status = 'question'; events.emit('status', { task: task.name, status: 'question' }); }
+    if (task && task.status !== 'delivered' && !task.briefId) { task.status = 'question'; events.emit('status', { task: task.name, status: 'question' }); }
   }
   if (dirty) { s.updatedAt = nowIso(); save(ctx, s); }
   if (s.tasks.some((t) => t.pending && t.status !== 'delivered')) finishDelivered(ctx, id).catch((e) => console.error('[import]', e));
@@ -296,7 +326,7 @@ function finishDelivered(ctx, id) {
   return next;
 }
 
-async function importPass(ctx, id) {
+export async function importPass(ctx, id) { // exported for the smoke test
   {
     const dir = ctx.ws.batchDir(id);
     const done = readJsonFile(path.join(dir, 'DONE.json'), { tasks: [] });
@@ -316,8 +346,22 @@ async function importPass(ctx, id) {
         const out = await importRun(ctx, { ...files, name: t.name, formatId: t.formatId, origin: { kind: 'batch', batchId: id, task: t.name } });
         s = load(ctx, id); const tt = s.tasks.find((x) => x.name === t.name);
         tt.briefId = out.id; delete tt.pending;
-        setStatus(ctx, s, tt, 'delivered', 'Delivered. The brief is ready to open.');
-        save(ctx, s);
+        const st = supervisorState(ctx.cfg);
+        if (st.on && s.status === 'cancelled') {
+          // Stopped by her: a brief the run had already delivered is imported, but no supervisor run starts.
+          setStatus(ctx, s, tt, 'delivered', 'Delivered. Not supervised: the run was stopped.');
+          save(ctx, s);
+        } else if (st.on) {
+          // The supervisor's pass after delivery: a job of this batch's queue (it runs after the writing run).
+          // The task stays 'reviewing' until it ends, then it is delivered whatever happened.
+          tt.supervising = true;
+          setStatus(ctx, s, tt, 'reviewing', SUPERVISING);
+          save(ctx, s);
+          enqueue(ctx, id, { kind: 'supervise', task: t.name, briefId: out.id, formatId: t.formatId });
+        } else {
+          setStatus(ctx, s, tt, 'delivered', st.note ? `Delivered. The brief is ready to open. ${st.note}` : 'Delivered. The brief is ready to open.');
+          save(ctx, s);
+        }
       } catch (e) {
         s = load(ctx, id); const tt = s.tasks.find((x) => x.name === t.name);
         delete tt.pending; setStatus(ctx, s, tt, 'failed', `Delivered, but the brief could not be opened: ${e.message}`); save(ctx, s);
@@ -436,7 +480,10 @@ export function cancelBatch(ctx, id) {
   const l = live.get(id);
   if (l) { l.queue.length = 0; if (l.controller) l.controller.abort(); }
   s.status = 'cancelled'; s.error = 'Stopped.';
-  for (const t of s.tasks) if (t.status !== 'delivered' && t.status !== 'failed') { t.status = 'failed'; t.error = 'Stopped.'; t.lines.push('Stopped.'); }
+  for (const t of s.tasks) {
+    if (t.supervising) { delete t.supervising; t.status = 'delivered'; t.lines.push('Delivered. Not supervised: the run was stopped.'); continue; }
+    if (t.status !== 'delivered' && t.status !== 'failed') { t.status = 'failed'; t.error = 'Stopped.'; t.lines.push('Stopped.'); }
+  }
   s.updatedAt = nowIso();
   save(ctx, s);
   batchEvents(ctx, id).emit('done', { status: 'cancelled', delivered: s.tasks.filter((t) => t.status === 'delivered').length, tasks: s.tasks.map((t) => ({ name: t.name, status: t.status, briefId: t.briefId })) });
@@ -448,10 +495,15 @@ export function recoverBatches(ctx) {
   for (const id of ctx.ws.list('batch')) {
     const s = load(ctx, id);
     if (!s || s.status !== 'running') continue;
-    for (const t of s.tasks) if (!['delivered', 'failed', 'question'].includes(t.status)) { t.status = 'failed'; t.error = 'The helper was closed during the run.'; t.lines.push(t.error); }
-    s.status = s.questions.some((q) => !q.answered) ? 'waiting' : 'failed';
-    s.error = 'The helper was closed during the run.';
-    for (const g of s.groups || []) if (g.status === 'running' || g.status === 'queued') { g.status = 'failed'; g.error = s.error; }
+    for (const t of s.tasks) {
+      // A brief that was imported and waiting for (or in) the supervisor's pass is delivered, never failed.
+      if (t.supervising || (t.briefId && t.status === 'reviewing')) { delete t.supervising; t.status = 'delivered'; t.lines.push('Not supervised: the helper closed.'); t.lines = t.lines.slice(-KEEP_LINES); continue; }
+      if (!['delivered', 'failed', 'question'].includes(t.status)) { t.status = 'failed'; t.error = 'The helper was closed during the run.'; t.lines.push(t.error); }
+    }
+    const allDelivered = s.tasks.every((t) => t.status === 'delivered');
+    s.status = s.questions.some((q) => !q.answered) ? 'waiting' : allDelivered ? 'done' : 'failed';
+    s.error = allDelivered ? null : 'The helper was closed during the run.';
+    for (const g of s.groups || []) if (g.status === 'running' || g.status === 'queued') { g.status = allDelivered ? 'done' : 'failed'; g.error = s.error; }
     s.updatedAt = nowIso();
     save(ctx, s);
   }

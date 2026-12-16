@@ -22,7 +22,12 @@ export type EngineErrorCode =
   | 'signed_out'
   | 'busy'
   | 'bad_request'
-  | 'failed';
+  | 'failed'
+  /** 409 would_regress: accepting would add a problem to the brief; nothing changed (the list is on the error). */
+  | 'would_regress'
+  /** 409 nothing_to_change: "Apply it" on a card outside the table found nothing in the brief to change; the
+   *  message is what only she can do (kept on the card as `todo`). */
+  | 'nothing_to_change';
 
 // ─── Health ─────────────────────────────────────────────────────────────────
 
@@ -120,6 +125,8 @@ export interface Brief {
   version?: number;
   reviewId?: string;
   updatedAt?: string | null;
+  /** The review-shaped record of the supervisor's check at delivery (open it in review mode). */
+  supervisionId?: string;
 }
 
 /** GET /briefs → one entry */
@@ -329,9 +336,12 @@ export type SuggestionKind =
   | 'change-overlay'
   | 'add-row'
   | 'remove-row'
+  /** A named place outside the script table (a note, a spec line, the cast): `placeId` says which. */
+  | 'change-place'
   | 'instruction';
 
-export type SuggestionState = 'open' | 'accepted' | 'dismissed';
+/** 'done': handled by her outside the brief (nothing changed in it); counts as handled, never as accepted. */
+export type SuggestionState = 'open' | 'accepted' | 'dismissed' | 'done';
 
 /** The past feedback a suggestion repeats. */
 export interface SuggestionFeedback {
@@ -340,6 +350,28 @@ export interface SuggestionFeedback {
   who?: string;
   date?: string;
   quote?: string;
+}
+
+/** The three cells of a whole row (an add-row carries the whole new row). */
+export interface RowCells {
+  shot: string;
+  line: string;
+  overlay: string;
+}
+
+/** What the engine's check found when it tried the suggestion on a copy of the brief. */
+export interface SuggestionCheck {
+  /** False: accepting it as written would add a problem to the brief (shown as advice). */
+  ok: boolean;
+  warnings: string[];
+}
+
+export type SupervisorStamp = 'endorsed' | 'corrected' | 'not-recommended';
+
+/** The supervisor's word on one suggestion of a review. */
+export interface SupervisorNote {
+  stamp: SupervisorStamp;
+  reason: string;
 }
 
 export interface ReviewSuggestion {
@@ -370,6 +402,25 @@ export interface ReviewSuggestion {
   applicable?: boolean;
   /** Why it is advice only. */
   reason?: string;
+  /** For add-row: the whole new row. Without `cells.shot` it cannot be accepted as written. */
+  cells?: RowCells;
+  /** For change-place: the place outside the table (then `rowId` is null). */
+  placeId?: string;
+  /** The cell still holds words she typed herself. */
+  herWords?: boolean;
+  /** The engine's check of this suggestion; `ok: false` means no "Accept as written". */
+  check?: SuggestionCheck;
+  /** The supervisor's word on it (review runs). */
+  supervisor?: SupervisorNote;
+  /** When the supervisor corrected it: the review's own words (`proposed` holds the supervisor's). */
+  reviewProposed?: string;
+  reviewCells?: RowCells;
+  /** A supervisor's own suggestion: the rule it rests on. */
+  rule?: string;
+  /** A card outside the table the engine carried out: what only she can do, in one sentence. */
+  todo?: string;
+  /** The engine found nothing in the brief to change for it (`todo`, when not empty, says what she has to do): Mark as done, Apply with my note or Dismiss. */
+  nothingToChange?: boolean;
 }
 
 /** A fact to confirm before the ad is built. */
@@ -402,6 +453,51 @@ export interface ReviewCounts {
   keptByRule: number;
 }
 
+/** What the engine's check found for the whole review (accepting every open suggestion). */
+export interface ReviewCheck {
+  /** False when the check could not run: never read as a pass. */
+  checked: boolean;
+  /** Everything accepting everything would add (problems and things to look at). */
+  newCount: number;
+  /** Of those, the problems (absent on reviews from before 2026-12-15 fixes: read newCount). */
+  hardCount?: number;
+  /** Of those, the things only to look at. */
+  softCount?: number;
+  /** Problems accepting everything would remove. */
+  fixedCount: number;
+  /** Rounds in which the review rewrote its own suggestions. */
+  rounds: number;
+}
+
+/** One stop of a writing run at which the supervisor rules. */
+export interface SupervisorGate {
+  gate: 'A' | 'B' | 'C1' | 'C2' | (string & {});
+  present: boolean;
+  obeyed: boolean;
+  note: string;
+}
+
+/** The supervisor's verdict on a review or on a delivered brief. */
+export interface SupervisorVerdict {
+  verdict: string;
+  verdictWhy: string;
+  missed: { class: string; where: string; stage: string }[];
+  gates: SupervisorGate[];
+  notChecked: string[];
+}
+
+/** A change the supervisor applied before the brief was delivered. */
+export interface DeliveryChange {
+  id: string;
+  title: string;
+  rule: string;
+  kind: SuggestionKind | (string & {});
+  /** Where: the row's label or the place's name. */
+  row: string;
+  before: string;
+  after: string;
+}
+
 export type ReviewStatus = 'running' | 'done' | 'failed' | 'cancelled' | (string & {});
 
 /** GET /reviews/:id: status and progress, then the result once done. */
@@ -425,11 +521,42 @@ export interface Review {
   keptByRule?: RuleItem[];
   holdsUp?: { what: string; item?: string }[];
   reportMarkdown?: string;
+  /** Who wrote the record: a review, or the supervisor's check at delivery. Absent = 'review'. */
+  by?: 'review' | 'supervisor';
+  check?: ReviewCheck;
+  supervisor?: SupervisorVerdict;
+  /** A supervision after a writing run: what it changed before delivery. */
+  changedBeforeDelivery?: DeliveryChange[];
 }
 
 /** POST /reviews/:id/suggestions/:sid. 'reopen' puts a dismissed suggestion back to open (an accepted
  *  one is reopened by undoing its change; the engine answers 409 'accepted' otherwise). */
-export type SuggestionAction = { action: 'accept'; instruction?: string } | { action: 'dismiss' } | { action: 'reopen' };
+export type SuggestionAction =
+  | { action: 'accept'; instruction?: string; /** "Apply anyway": skip the engine's check. */ override?: true }
+  | { action: 'dismiss' }
+  | { action: 'reopen' }
+  /** Handled by her outside the brief: nothing changes in it; 'reopen' takes it back. */
+  | { action: 'done' };
+
+/** POST /reviews/:id/sets/:group: the whole set, in the safe order, one check, one undo step. */
+export interface SetAction {
+  action: 'accept';
+  override?: true;
+}
+
+/** One problem a change would add (409 would_regress). */
+export interface RegressProblem {
+  text: string;
+  level?: string;
+  rowId?: string | null;
+}
+
+/** POST /reviews/:id/sets/:group → the brief and the set's suggestions as they are now. */
+export interface SetResult {
+  brief: Brief;
+  suggestions: ReviewSuggestion[];
+  changed: string[];
+}
 
 /** POST /briefs/:id/ops {op:'undo'}: the brief after the undo, plus the brief's latest review (when it
  *  has one) with every suggestion whose accepted change was undone back to 'open'. */

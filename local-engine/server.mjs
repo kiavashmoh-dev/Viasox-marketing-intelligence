@@ -15,7 +15,7 @@ import { intakeScreenshot } from './lib/intake.mjs';
 import { getReference, listReferences, registerReference } from './lib/references.mjs';
 import { createBatch, listBatches, getBatch, answerQuestion, cancelBatch, retryBatch, batchEvents, recoverBatches } from './lib/batches.mjs';
 import { listBriefs, openBrief, briefOps, regen, importDocx, exportDocx, briefEvents } from './lib/briefs.mjs';
-import { createReview, getReview, actOnSuggestion, reviewEvents, cancelReview } from './lib/reviews.mjs';
+import { createReview, getReview, actOnSuggestion, acceptSet, reviewEvents, cancelReview, recoverReviews } from './lib/reviews.mjs';
 
 const VERSION = '0.1.0';
 
@@ -41,6 +41,7 @@ export async function startServer(opts = {}) {
   const engine = makeEngine(cfg, log);
   const ctx = { cfg, ws, engine, log };
   recoverBatches(ctx);
+  recoverReviews(ctx);
 
   const routes = buildRoutes(ctx);
   const server = http.createServer((req, res) => handle(ctx, routes, req, res));
@@ -162,6 +163,8 @@ function buildRoutes(ctx) {
   add('GET', '/reviews/([^/]+)/events', (req, res, [id], url) => reviewEvents(ctx, id).serve(req, res, sseAfter(req, url)), true);
   add('POST', '/reviews/([^/]+)/cancel', (req, res, [id]) => ok(res, cancelReview(ctx, id)));
   add('POST', '/reviews/([^/]+)/suggestions/([^/]+)', async (req, res, [id, sid]) => ok(res, await actOnSuggestion(ctx, id, sid, await readJson(req, jsonMax(ctx)))));
+  // A set: every acceptable member of one group, one guard, one undo step (the group is one path segment, URL-encoded).
+  add('POST', '/reviews/([^/]+)/sets/([^/]+)', async (req, res, [id, group]) => ok(res, await acceptSet(ctx, id, group, await readJson(req, jsonMax(ctx)))));
   return R;
 }
 
@@ -169,7 +172,7 @@ function health(ctx) {
   const st = ctx.engine.probe();
   const skills = {};
   for (const name of Object.values(ctx.cfg.skills)) {
-    const dir = path.join(ctx.cfg.skillsDir, name);
+    const dir = path.resolve(ctx.cfg.skillsDir, name); // an absolute name (a test's stand-in) is used as is
     const present = fs.existsSync(path.join(dir, 'SKILL.md'));
     skills[name] = { present, files: present ? countFiles(dir) : 0 };
   }

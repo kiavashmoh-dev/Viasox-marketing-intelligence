@@ -9,7 +9,7 @@
  */
 
 import { adFormatLabel } from '../core/adFormats';
-import type { Brief, BriefRow, ReviewSuggestion, RowField, SuggestionKind } from '../engine/engineTypes';
+import type { Brief, BriefRow, ReviewCheck, ReviewSuggestion, RowField, SuggestionKind, SupervisorGate, SupervisorStamp } from '../engine/engineTypes';
 
 // ─── Rows ───────────────────────────────────────────────────────────────────
 
@@ -169,6 +169,7 @@ export function sourceWords(source: string): string {
   if (s === 'review agent') return 'Said before in an earlier review';
   if (s === 'first questions') return 'From the first questions';
   if (s === 'new') return 'New: not said before';
+  if (s === 'supervisor') return 'From the supervisor';
   return source ? `From ${source}` : '';
 }
 
@@ -188,8 +189,26 @@ export const KIND_WORDS: Record<SuggestionKind, string> = {
   'change-overlay': 'Change the on-screen text',
   'add-row': 'Add a row',
   'remove-row': 'Remove the row',
+  'change-place': 'Change the words outside the table',
   instruction: 'Rewrite',
 };
+
+/** The supervisor's word on a suggestion, as the card's one line says it. */
+export const STAMP_WORDS: Record<SupervisorStamp, string> = {
+  endorsed: 'The supervisor agrees',
+  corrected: 'The supervisor corrected the wording',
+  'not-recommended': 'The supervisor does not recommend it',
+};
+
+/** True for an open suggestion the supervisor does not recommend: its card starts folded. */
+export function foldedByDefault(s: ReviewSuggestion): boolean {
+  return s.state === 'open' && s.supervisor?.stamp === 'not-recommended';
+}
+
+/** True when the engine's check found that accepting it as written would add a problem to the brief. */
+export function wouldAddProblem(s: ReviewSuggestion): boolean {
+  return s.check?.ok === false;
+}
 
 /** Quotes, dashes and spaces made the same, for "are these words still in the row". */
 export function normaliseWords(s: string): string {
@@ -206,21 +225,42 @@ export function normaliseWords(s: string): string {
 /**
  * What she can do with a suggestion on the brief as it is now:
  * - 'accept': the proposed words can be applied as they are;
- * - 'write': it has no exact words; the engine writes it;
- * - 'advice': its words are no longer in the row (already edited): no Accept;
- * - 'outside': it concerns a place outside the table (or a row that is gone).
+ * - 'write': it has no exact words (or a new row has no picture); the engine writes it;
+ * - 'advice': its words are no longer in the row (already edited), the engine
+ *   could not place it, or its check found it would add a problem: no Accept;
+ * - 'outside': it concerns a place outside the table the engine cannot change (or a row that is gone).
  */
 export type SuggestionMode = 'accept' | 'write' | 'advice' | 'outside';
 
+/** The row a suggestion shows on; null for a place outside the table. */
 export function suggestionAnchor(s: ReviewSuggestion): string | null {
+  if (s.kind === 'change-place') return null;
   return s.kind === 'add-row' ? (s.afterRowId ?? s.rowId ?? null) : (s.rowId ?? null);
 }
 
+/** An add-row's whole new row, when it carries one with a picture. */
+export function addRowCells(s: ReviewSuggestion): { shot: string; line: string; overlay: string } | null {
+  if (s.kind !== 'add-row' || !s.cells || !s.cells.shot?.trim()) return null;
+  return { shot: s.cells.shot, line: s.cells.line ?? '', overlay: s.cells.overlay ?? '' };
+}
+
 export function suggestionMode(s: ReviewSuggestion, rows: ReadonlyMap<string, BriefRow>): SuggestionMode {
+  if (s.kind === 'change-place') {
+    // A named place outside the table: no row anchor; the engine finds it by its id.
+    if (!s.placeId) return 'outside';
+    if (s.proposed == null) return 'write';
+    if (s.applicable === false || wouldAddProblem(s)) return 'advice';
+    return 'accept';
+  }
   const anchor = suggestionAnchor(s);
   if (!anchor || !rows.has(anchor)) return 'outside';
-  if (s.kind === 'add-row') return s.proposed != null && s.applicable !== false ? 'accept' : 'write';
+  if (s.kind === 'add-row') {
+    if (wouldAddProblem(s)) return 'advice';
+    // Only a whole row (with its picture) can go in as written; the engine writes anything less.
+    return addRowCells(s) && s.applicable !== false ? 'accept' : 'write';
+  }
   if (s.kind === 'instruction') return 'write';
+  if (wouldAddProblem(s)) return 'advice';
   const row = rows.get(anchor)!;
   if (s.kind === 'remove-row') {
     if (s.current.trim() && !normaliseWords(row[suggestionField(s)]).includes(normaliseWords(s.current))) return 'advice';
@@ -230,6 +270,79 @@ export function suggestionMode(s: ReviewSuggestion, rows: ReadonlyMap<string, Br
   if (s.applicable === false) return 'advice';
   if (s.current.trim() && !normaliseWords(row[suggestionField(s)]).includes(normaliseWords(s.current))) return 'advice';
   return 'accept';
+}
+
+/**
+ * True when the engine's check holds a suggestion back that could otherwise go
+ * in as written: its card offers "Apply anyway" (accept with override).
+ */
+export function canApplyAnyway(s: ReviewSuggestion, rows: ReadonlyMap<string, BriefRow>): boolean {
+  return s.state === 'open' && wouldAddProblem(s) && suggestionMode({ ...s, check: undefined }, rows) === 'accept';
+}
+
+/**
+ * What a card offers, in the order its buttons show:
+ * - 'accept': the words as written; 'write': the engine writes it from the suggestion alone;
+ * - 'apply' and 'apply-note': a card outside the table (no row, no place found): the engine works out the
+ *   change in the brief's notes, cast, sets or export list, with or without her note;
+ * - 'note': accept with her note; 'apply-anyway': the change the check held back or the engine refused;
+ * - 'mark-done': the engine found nothing in the brief to change, so she handles it herself (or applies it with her note);
+ * - 'dismiss'; 'reopen': a dismissed or done card back to open.
+ * Every open card has at least one action that carries it out besides 'dismiss' (the rule of 2026-12-15).
+ * `refused`: the engine refused it when she accepted (its list shows); `anyway`: canApplyAnyway.
+ */
+export type CardAction = 'accept' | 'write' | 'apply' | 'apply-note' | 'note' | 'apply-anyway' | 'mark-done' | 'dismiss' | 'reopen';
+
+export function cardActions(s: ReviewSuggestion, mode: SuggestionMode, opts: { refused?: boolean; anyway?: boolean } = {}): CardAction[] {
+  if (s.state === 'accepted') return [];
+  if (s.state === 'dismissed' || s.state === 'done') return ['reopen'];
+  // Her note can still tell the engine what to change: one "nothing to change" answer never leaves the card stuck.
+  if (s.nothingToChange) return ['mark-done', 'apply-note', 'dismiss'];
+  if (mode === 'outside') return opts.refused ? ['apply-anyway', 'apply-note', 'dismiss'] : ['apply', 'apply-note', 'dismiss'];
+  if (opts.refused) return ['apply-anyway', 'note', 'dismiss'];
+  if (mode === 'accept') return ['accept', 'note', 'dismiss'];
+  if (mode === 'write') return ['write', 'note', 'dismiss'];
+  return opts.anyway ? ['apply-anyway', 'note', 'dismiss'] : ['note', 'dismiss'];
+}
+
+// ─── The engine's check and the supervisor's stops ──────────────────────────
+
+/** The engine's check of the whole review, in plain words. */
+export function checkWords(check: ReviewCheck): string {
+  if (!check.checked) return 'The engine could not check what accepting these suggestions would do to the brief.';
+  const fixes = check.fixedCount > 0 ? ` and fixes ${plural(check.fixedCount, 'problem', 'problems')}` : '';
+  // The trial applies every open suggestion (the not recommended ones too). Older reviews give newCount only:
+  // every new finding counted as a problem.
+  const hard = check.hardCount ?? check.newCount;
+  const soft = check.hardCount === undefined ? 0 : Math.max(0, check.softCount ?? check.newCount - hard);
+  const look = soft > 0 ? `; ${plural(soft, 'thing is', 'things are')} worth a look on the cards` : '';
+  const base =
+    hard === 0 && soft === 0
+      ? `Accepting every suggestion adds nothing new${fixes}.`
+      : hard === 0
+        ? `Accepting every suggestion adds no new problem${fixes}${look}.`
+        : `Accepting every suggestion would add ${plural(hard, 'problem', 'problems')}${soft > 0 ? ` and ${plural(soft, 'thing to look at', 'things to look at')}` : ''}; the cards concerned say which.`;
+  const rounds = check.rounds > 0 ? ` The review corrected its own suggestions first (${plural(check.rounds, 'round', 'rounds')}).` : '';
+  return base + rounds;
+}
+
+/** Where in a writing run each of the supervisor's stops is. */
+const GATE_WORDS: Record<string, string> = {
+  A: 'after the assignment',
+  B: 'after the plans',
+  C1: 'after the readers',
+  C2: 'after the fixes',
+};
+
+/** The stops a writing run skipped or did not obey, in one sentence; null when every stop was kept. */
+export function gateWords(gates: readonly SupervisorGate[]): string | null {
+  const where = (g: SupervisorGate) => GATE_WORDS[g.gate] ?? `at stop ${g.gate}`;
+  const missing = gates.filter((g) => !g.present).map(where);
+  const ignored = gates.filter((g) => g.present && !g.obeyed).map(where);
+  const parts: string[] = [];
+  if (missing.length) parts.push(`did not stop for the supervisor ${missing.join(', ')}`);
+  if (ignored.length) parts.push(`did not follow the supervisor's ruling ${ignored.join(', ')}`);
+  return parts.length ? `The writing run ${parts.join(', and ')}.` : null;
 }
 
 // ─── Word diff ──────────────────────────────────────────────────────────────

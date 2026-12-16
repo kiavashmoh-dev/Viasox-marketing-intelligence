@@ -1,14 +1,17 @@
 /**
  * Review mode: the header above the script. The verdict and its reason, the
- * counts, what the head of marketing would say first, "Confirm before build"
- * as a checklist to read, "For you to rule", suggestions about places
- * outside the table, and the filter with what is left.
+ * supervisor's verdict and the engine's check line, the counts, what the head
+ * of marketing would say first, what the supervisor changed before delivery,
+ * "Confirm before build" as a checklist to read, "For you to rule",
+ * suggestions about places outside the table, and the filter with what is
+ * left. The same header shows the supervisor's record of a delivered brief
+ * (review.by 'supervisor').
  */
 
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import type { Brief, Review, ReviewSuggestion } from '../../engine/engineTypes';
-import { RANK_WORDS, plural, sourceWords } from '../editorFormat';
+import type { Brief, DeliveryChange, Review, ReviewSuggestion } from '../../engine/engineTypes';
+import { RANK_WORDS, checkWords, gateWords, plural, sourceWords } from '../editorFormat';
 import type { RankFilter, ReviewPlacement, SuggestionFilter } from '../reviewView';
 import { firstThings, setKey } from '../reviewView';
 import type { SuggestionWork } from '../reviewStore';
@@ -87,6 +90,24 @@ function RowLinks({ labels, rowIdByKey, onShowRow }: { labels: string[]; rowIdBy
   );
 }
 
+function Change({ c }: { c: DeliveryChange }) {
+  return (
+    <li className="text-[13px] leading-snug">
+      <p className="font-medium text-slate-800">
+        {c.title || 'A change'}
+        {c.row && <span className="font-normal text-slate-500"> · {c.row}</span>}
+      </p>
+      <div className="mt-1 grid grid-cols-[4.5rem_1fr] gap-x-3 gap-y-1">
+        <span className="pt-px text-[11px] font-medium uppercase tracking-wide text-slate-400">Before</span>
+        <p className="whitespace-pre-wrap text-slate-600">{c.before.trim() ? c.before : <span className="text-slate-400">Empty</span>}</p>
+        <span className="pt-px text-[11px] font-medium uppercase tracking-wide text-slate-400">After</span>
+        <p className="whitespace-pre-wrap text-slate-800">{c.after.trim() ? c.after : <span className="text-slate-400">Removed</span>}</p>
+      </div>
+      {c.rule?.trim() && <p className="mt-1 text-xs text-slate-500">The rule: {c.rule}</p>}
+    </li>
+  );
+}
+
 function First({ s, onShowRow }: { s: ReviewSuggestion; onShowRow: (id: string) => void }) {
   const where = s.kind === 'add-row' ? s.afterRowId : s.rowId;
   return (
@@ -114,6 +135,19 @@ export default function ReviewHeader({ review, brief, placement, filter, onFilte
   const kept = review.keptByRule ?? [];
   const holds = review.holdsUp ?? [];
   const rowsById = new Map(brief.rows.map((r) => [r.id, r]));
+  const bySupervisor = review.by === 'supervisor';
+  const sup = review.supervisor;
+  const changed = review.changedBeforeDelivery ?? [];
+  const missed = sup?.missed ?? [];
+  const notChecked = sup?.notChecked ?? [];
+  const gatesLine = sup?.gates?.length ? gateWords(sup.gates) : null;
+  // The supervisor's verdict on a review shows beside the review's own; on its own record it is the verdict.
+  const verdict = review.verdict || (bySupervisor ? sup?.verdict : '') || 'Reviewed';
+  const verdictWhy = review.verdictWhy || (bySupervisor ? sup?.verdictWhy : '') || '';
+  const supVerdict = !bySupervisor && sup?.verdict?.trim() ? sup : null;
+  const origin = brief.origin;
+  const uploaded = origin === 'docx' || (typeof origin === 'object' && origin !== null && origin.kind === 'upload');
+  const placeCards = placement.outside.some(({ s }) => s.state === 'open');
 
   const countParts = [
     counts.rank1 ? `${counts.rank1} would send it back` : null,
@@ -124,9 +158,29 @@ export default function ReviewHeader({ review, brief, placement, filter, onFilte
 
   return (
     <section aria-label="The review" className={`${CARD} px-5 py-4`}>
-      <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-400">Review</p>
-      <h2 className="mt-0.5 font-display text-[24px] leading-tight text-navy">{review.verdict || 'Reviewed'}</h2>
-      {review.verdictWhy && <VerdictWhy text={review.verdictWhy} />}
+      <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-400">{bySupervisor ? 'The supervisor\u2019s check' : 'Review'}</p>
+      <h2 className="mt-0.5 font-display text-[24px] leading-tight text-navy">{verdict}</h2>
+      {verdictWhy && <VerdictWhy text={verdictWhy} />}
+      {supVerdict && (
+        <div className="mt-2.5 border-l-2 border-cream-border pl-3">
+          <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-slate-400">The supervisor</p>
+          <p className="mt-0.5 text-sm font-medium leading-snug text-navy">{supVerdict.verdict}</p>
+          {supVerdict.verdictWhy && <VerdictWhy text={supVerdict.verdictWhy} />}
+        </div>
+      )}
+      {review.check && <p className="mt-2 text-xs text-slate-600">{checkWords(review.check)}</p>}
+      {gatesLine && (
+        <p className="mt-1 text-xs text-[#9a3f26]">
+          {gatesLine}
+          {sup?.gates
+            ?.filter((g) => (!g.present || !g.obeyed) && g.note?.trim())
+            .map((g) => ` ${g.note.trim()}`)
+            .join('')}
+        </p>
+      )}
+      {sup && uploaded && (
+        <p className="mt-1 text-xs text-slate-500">This brief came from a Word document, so the engine cannot tell your own words from the writer&rsquo;s.</p>
+      )}
       <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
         {countParts.length > 0 && <span>{countParts.join(' · ')}</span>}
         {review.labelled && (
@@ -143,6 +197,15 @@ export default function ReviewHeader({ review, brief, placement, filter, onFilte
             <ul className="space-y-2.5">
               {first.map((s) => (
                 <First key={s.id} s={s} onShowRow={onShowRow} />
+              ))}
+            </ul>
+          </Section>
+        )}
+        {changed.length > 0 && (
+          <Section title="What the supervisor changed before delivery" count={changed.length}>
+            <ul className="space-y-3">
+              {changed.map((c, i) => (
+                <Change key={c.id || i} c={c} />
               ))}
             </ul>
           </Section>
@@ -189,8 +252,8 @@ export default function ReviewHeader({ review, brief, placement, filter, onFilte
           </Section>
         )}
         {placement.outside.length > 0 && (
-          <Section title="Outside the table" count={placement.outside.length}>
-            <p className="mb-2 text-xs text-slate-500">About parts of the brief the table does not hold, or rows that are gone.</p>
+          <Section title="Outside the table" count={placement.outside.length} open={placeCards}>
+            <p className="mb-2 text-xs text-slate-500">About parts of the brief the table does not hold (notes, cast, the export list), or rows that are gone.</p>
             <div className="space-y-2">
               {placement.outside.map(({ s, mode }) => (
                 <SuggestionCard
@@ -206,6 +269,27 @@ export default function ReviewHeader({ review, brief, placement, filter, onFilte
                 />
               ))}
             </div>
+          </Section>
+        )}
+        {missed.length > 0 && (
+          <Section title={bySupervisor ? 'What the writing run missed' : 'What the review missed'} count={missed.length}>
+            <ul className="space-y-1.5 text-[13px] leading-snug text-slate-700">
+              {missed.map((m, i) => (
+                <li key={i}>
+                  {m.class}
+                  {m.where && <span className="text-slate-500"> · {m.where}</span>}
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
+        {notChecked.length > 0 && (
+          <Section title="What the supervisor did not check" count={notChecked.length}>
+            <ul className="space-y-1 text-[13px] leading-snug text-slate-600">
+              {notChecked.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
           </Section>
         )}
         {(kept.length > 0 || holds.length > 0) && (
@@ -254,6 +338,17 @@ export default function ReviewHeader({ review, brief, placement, filter, onFilte
           />
           Open only
         </label>
+        {(placement.notRecommended > 0 || filter.hideNotRecommended) && (
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={Boolean(filter.hideNotRecommended)}
+              onChange={(e) => onFilter({ ...filter, hideNotRecommended: e.target.checked })}
+              className="h-3.5 w-3.5 accent-navy"
+            />
+            Hide the ones the supervisor does not recommend
+          </label>
+        )}
         <span className="ml-auto text-xs tabular-nums text-slate-500" role="status">
           {placement.open === 0 ? 'Nothing left to decide' : `${plural(placement.open, 'suggestion', 'suggestions')} left of ${placement.total}`}
         </span>

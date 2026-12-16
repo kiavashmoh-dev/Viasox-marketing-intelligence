@@ -17,6 +17,10 @@
  *
  * Review mode adds the review's header above the script and each
  * suggestion on its row (reviewStore).
+ *
+ * A brief the supervisor checked at delivery (brief.supervisionId) shows one
+ * quiet line in the top bar in edit mode; it opens that record in review
+ * mode on this page, and "Back to editing" closes it again.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -56,11 +60,18 @@ const boxMemo = new Map<string, OpenBox | null>();
 const filterMemo = new Map<string, SuggestionFilter>();
 const expandedMemo = new Map<string, Set<string>>();
 
-export default function BriefEditor({ briefId, mode, reviewId, onBack, onSendToReview }: BriefEditorProps) {
+export default function BriefEditor({ briefId, mode: givenMode, reviewId: givenReviewId, onBack, onSendToReview }: BriefEditorProps) {
   const state = useBriefState(briefId);
   const { brief } = state;
   const conn = useEngineConnection();
   const standIn = usingStandIn();
+
+  // The supervisor's record of this brief's delivery, opened from the top bar in edit mode.
+  const supervisionId = brief?.supervisionId?.trim() || null;
+  const [showSupervision, setShowSupervision] = useState(false);
+  const supervising = givenMode === 'write' && showSupervision && supervisionId !== null;
+  const mode = supervising ? 'review' : givenMode;
+  const reviewId = supervising && supervisionId ? supervisionId : givenReviewId;
 
   // Read again on every open: the engine's copy is the truth (another page may have changed it).
   useEffect(() => {
@@ -256,6 +267,16 @@ export default function BriefEditor({ briefId, mode, reviewId, onBack, onSendToR
           >
             Undo
           </button>
+          {givenMode === 'write' && supervisionId && (
+            <button
+              type="button"
+              onClick={() => setShowSupervision((v) => !v)}
+              aria-pressed={supervising}
+              className={`${BTN_QUIET} hidden md:inline`}
+            >
+              {supervising ? 'Back to editing' : 'The supervisor checked this brief'}
+            </button>
+          )}
           {mode === 'write' && onSendToReview && (
             <button type="button" onClick={onSendToReview} disabled={saving} className={BTN_SECONDARY}>
               Send to review

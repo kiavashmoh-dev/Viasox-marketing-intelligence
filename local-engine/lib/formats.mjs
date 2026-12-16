@@ -1,5 +1,7 @@
 // The nine ad formats (the same ids as the app's src/next/core/adFormats.ts), which skill writes
 // each, and which of the skill's own files a regeneration session reads first.
+import fs from 'node:fs';
+import path from 'node:path';
 export const FORMATS = {
   'ai-drama': 'AI drama',
   'ai-animation': 'AI animation',
@@ -51,4 +53,33 @@ export function quotedRuleFiles(formatId, { promo = false } = {}) {
   }
   return ['references/viasox-basics.md', 'references/brief-format.md', ...(WEEKLY_KIND[formatId] || []),
     ...(promo ? ['references/kinds/promo.md'] : [])];
+}
+
+// The limits a picture (and line) cell must keep, read now from the installed checker of the brief's format
+// (its scripts/check.py), so a review is told them as numbers. Only what the checker's own messages state is
+// read; nothing is stored here. -> one plain line per limit, or a line saying they could not be read.
+export function cellLimits(cfg, formatId) {
+  const skill = skillFor(cfg, isFormat(formatId) ? formatId : 'editing');
+  const file = path.join(cfg.skillsDir, skill, 'scripts', 'check.py');
+  let src = '';
+  try { src = fs.readFileSync(file, 'utf8'); } catch { /* not installed */ }
+  const out = [];
+  const num = (rx) => { const m = src.match(rx); return m ? m[1] : null; };
+  if (formatId === 'ai-drama') {
+    const pic = num(/picture over (\d+) words/); if (pic) out.push(`- A picture cell (shot) has at most ${pic} words.`);
+    const start = num(/picture must start with ([A-Z][A-Z, ]*?(?: or [A-Z]+)?):/); if (start) out.push(`- A picture cell starts with ${start}.`);
+    const line = num(/line over (\d+) words/); if (line) out.push(`- A spoken line has at most ${line} words.`);
+    const form = num(/a spoken line must read '([^']+)'/); if (form) out.push(`- A spoken line reads '${form}'.`);
+    if (/without SYNC or OVER in the picture cell/.test(src)) out.push('- A spoken row says SYNC or OVER in its picture cell.');
+    const sil = num(/a silent clip over (\d+) s/); if (sil) out.push(`- A silent row states its seconds in the picture as "(silent, N s)", at most ${sil} s.`);
+  } else if (formatId === 'editing') {
+    const tags = src.match(/^TAGS = \[([^\]]*)\]/m);
+    if (tags) {
+      const list = [...tags[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+      if (list.length) out.push(`- A picture cell starts with one of the library tags: ${list.join(' · ')}.`);
+    }
+  } else if (['ai-animation', 'ai-song', 'ai-lifestyle'].includes(formatId)) {
+    const pre = num(/visual cell without an? ([A-Z][A-Z /]+?) prefix/); if (pre) out.push(`- An animation picture cell starts with ${pre.split(' / ').join(', ')} (or a library tag).`);
+  }
+  return out.length ? out.join('\n') : `- (No cell limits could be read from ${file}; run that checker on the brief with your suggestions applied.)`;
 }

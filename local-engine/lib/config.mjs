@@ -51,7 +51,8 @@ export function loadConfig(opts = {}) {
   if (opts.fake) cfg.engine = 'fake';
   if (process.env.VX_ENGINE_KIND) cfg.engine = process.env.VX_ENGINE_KIND;
 
-  for (const k of ['workspace', 'projectDir', 'skillsDir', 'node', 'python3', 'claude']) cfg[k] = expandHome(cfg[k]);
+  for (const k of ['workspace', 'projectDir', 'skillsDir', 'node', 'python3', 'claude', 'lessonsDir']) cfg[k] = expandHome(cfg[k]);
+  cfg.review = { repairRounds: 2, ...(cfg.review || {}) };
   cfg.claudeSearch = (cfg.claudeSearch || []).map(expandHome);
   cfg.childPath = (cfg.childPath || []).map(expandHome);
   for (const k of Object.keys(cfg.references || {})) cfg.references[k] = expandHome(cfg.references[k]);

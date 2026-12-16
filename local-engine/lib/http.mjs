@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 
 export class HttpError extends Error {
-  constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+  constructor(status, code, message, extra) { super(message); this.status = status; this.code = code; if (extra) this.extra = extra; }
 }
 
-export const err = (status, code, message) => new HttpError(status, code, message);
+// extra: more fields for the error object (e.g. would_regress carries `new`, the problems it would add).
+export const err = (status, code, message, extra) => new HttpError(status, code, message, extra);
 
 export function sendJson(res, status, body) {
   if (res.headersSent) { try { res.end(); } catch { /* closed */ } return; }
@@ -16,7 +17,7 @@ export function sendJson(res, status, body) {
 }
 
 export function sendError(res, e) {
-  if (e instanceof HttpError) return sendJson(res, e.status, { error: { code: e.code, message: e.message } });
+  if (e instanceof HttpError) return sendJson(res, e.status, { error: { ...(e.extra || {}), code: e.code, message: e.message } });
   console.error('[error]', e && e.stack || e);
   return sendJson(res, 500, { error: { code: 'internal', message: 'Something went wrong in the helper. Details are in its terminal window.' } });
 }

@@ -6,8 +6,10 @@
  * answer means and the address rule (src/next/engine/engineErrors.ts), the
  * download file name (src/next/engine/engineClient.ts), and the client
  * itself against a small local server: the bearer token, the error codes, an
- * offline engine, and an event stream that drops, reconnects after the last
- * id, survives heartbeats and stops at done.
+ * offline engine, an event stream that drops, reconnects after the last
+ * id, survives heartbeats and stops at done, and an accept the engine
+ * refuses (409 would_regress with its list), sent again with override, for
+ * one suggestion and for a set.
  *
  * No test runner: it bundles those files with the esbuild that Vite already
  * installs, imports the bundle and asserts. Exits 1 on the first failure.
@@ -142,6 +144,25 @@ try {
   assert.equal(m.isAbortError(new Error('x')), false);
   assert.ok(m.toEngineError(new TypeError('x')) instanceof m.EngineError);
 
+  // A refused change: its own code, this page's sentence, and the list (in the error or beside it).
+  const refused = m.engineErrorFromResponse(409, {
+    error: { code: 'would_regress', message: 'helper words', new: [{ text: 'S01 · 02: too long.', level: 'judge', rowId: 'r2' }, 'Bare text.', { level: 'x' }, 7] },
+  });
+  assert.equal(refused.code, 'would_regress');
+  assert.equal(refused.status, 409);
+  assert.equal(refused.message, m.DEFAULT_MESSAGES.would_regress, 'told in this page\'s words');
+  assert.doesNotMatch(refused.message, /regress/i, 'the sentence never says regress');
+  assert.deepEqual(refused.problems, [{ text: 'S01 · 02: too long.', level: 'judge', rowId: 'r2' }, { text: 'Bare text.' }]);
+  assert.deepEqual(m.regressProblems(refused), refused.problems);
+  assert.deepEqual(
+    m.engineErrorFromResponse(409, { error: { code: 'would_regress' }, new: [{ text: 'Beside.' }] }).problems,
+    [{ text: 'Beside.' }],
+    'the list beside the error',
+  );
+  assert.equal(m.regressProblems(new m.EngineError('busy')), null, 'any other error has no list');
+  assert.equal(m.regressProblems(new Error('x')), null);
+  assert.deepEqual(m.engineErrorFromResponse(409, { error: { code: 'busy', new: [{ text: 'x' }] } }).problems, [], 'only a refusal carries a list');
+
   // ─── Status ───────────────────────────────────────────────────────────────
   const health = (installed, signedIn) => ({ ok: true, version: '1', engine: { kind: 'claude', installed, signedIn }, skills: {}, workspace: '' });
   assert.equal(m.statusFromHealth(health(true, true)), 'ready');
@@ -173,6 +194,7 @@ try {
   const TOKEN = 'secret-code';
   let streamCalls = 0;
   const afters = [];
+  const posts = [];
   server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
@@ -201,6 +223,29 @@ try {
       req.on('end', () => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ brief: { id: 'br_1', rows: [], seen: JSON.parse(body) }, changed: ['r1'] }));
+      });
+      return;
+    }
+    if (url.pathname === '/reviews/rv_1/sets/bad') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ brief: { id: 'br_1', rows: [] } }));
+    }
+    const reviewPost = /^\/reviews\/rv_1\/(suggestions|sets)\/([^/]+)$/.exec(url.pathname);
+    if (reviewPost && req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const sent = JSON.parse(body);
+        posts.push({ kind: reviewPost[1], id: decodeURIComponent(reviewPost[2]), sent });
+        if (!sent.override) {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { code: 'would_regress', message: 'x', new: [{ text: 'S01 · 02: too long.', level: 'judge', rowId: 'r2' }] } }));
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (reviewPost[1] === 'suggestions') {
+          return res.end(JSON.stringify({ brief: { id: 'br_1', rows: [] }, suggestion: { id: 's1', state: 'accepted' }, changed: ['r2'] }));
+        }
+        res.end(JSON.stringify({ brief: { id: 'br_1', rows: [] }, suggestions: [{ id: 's1', state: 'accepted' }, { id: 's2', state: 'accepted' }, { nope: 1 }], changed: ['r2', 'r3', 4] }));
       });
       return;
     }
@@ -246,6 +291,25 @@ try {
   const doc = await client.exportDocx('br_1', { fallbackName: 'ignored' });
   assert.equal(doc.fileName, 'SOX-1.docx');
   assert.equal(await doc.blob.text(), 'DOCX');
+
+  // One suggestion: refused with the list, then applied with override.
+  await assert.rejects(
+    client.resolveSuggestion('rv_1', 's1', { action: 'accept' }),
+    (err) => err.code === 'would_regress' && err.problems.length === 1 && err.problems[0].rowId === 'r2',
+  );
+  const anyway = await client.resolveSuggestion('rv_1', 's1', { action: 'accept', override: true });
+  assert.equal(anyway.suggestion.state, 'accepted');
+  assert.deepEqual(anyway.changed, ['r2']);
+  assert.deepEqual(posts.at(-1), { kind: 'suggestions', id: 's1', sent: { action: 'accept', override: true } });
+  // A set: the group in the address, one call, the members back.
+  await assert.rejects(client.acceptSuggestionSet('rv_1', 'f 1/x'), (err) => err.code === 'would_regress' && err.problems.length === 1);
+  assert.deepEqual(posts.at(-1), { kind: 'sets', id: 'f 1/x', sent: { action: 'accept' } }, 'the group is sent whole, in one segment');
+  const setOut = await client.acceptSuggestionSet('rv_1', 'f1', { action: 'accept', override: true });
+  assert.deepEqual(setOut.suggestions.map((x) => x.id), ['s1', 's2'], 'entries without an id are dropped');
+  assert.deepEqual(setOut.changed, ['r2', 'r3']);
+  assert.equal(setOut.brief.id, 'br_1');
+  assert.deepEqual(posts.at(-1).sent, { action: 'accept', override: true });
+  await assert.rejects(client.acceptSuggestionSet('rv_1', 'bad', { action: 'accept', override: true }), (err) => err.code === 'failed', 'an answer with no suggestions');
 
   const wrong = m.createEngineClient({ baseUrl: base, token: 'nope' });
   await assert.rejects(wrong.health(), (err) => err.code === 'unauthorised');

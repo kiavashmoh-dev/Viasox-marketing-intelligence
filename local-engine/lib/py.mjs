@@ -29,8 +29,10 @@ function check(out, cmd) {
     const m = out && (out.error?.message || out.error || out.message);
     // Keep the brief program's own code (unknown_row, nothing_to_undo, bad_docx, not_applicable, …).
     const code = typeof out?.error?.code === 'string' && /^[a-z_]{2,40}$/.test(out.error.code) ? out.error.code : 'brief_tool';
-    const status = code === 'not_found' || code === 'unknown_row' ? 404 : code === 'nothing_to_undo' ? 409 : code === 'internal' ? 500 : 422;
-    throw err(status, code, typeof m === 'string' && m ? m : `The brief program could not ${cmd} this brief.`);
+    const status = code === 'not_found' || code === 'unknown_row' ? 404 : code === 'nothing_to_undo' || code === 'would_regress' ? 409 : code === 'internal' ? 500 : 422;
+    // would_regress (the guard refused a change): the problems it would add travel with the error.
+    const extra = code === 'would_regress' ? { new: Array.isArray(out.new) ? out.new : Array.isArray(out.error?.new) ? out.error.new : [], checked: out.checked !== false } : undefined;
+    throw err(status, code, typeof m === 'string' && m ? m : `The brief program could not ${cmd} this brief.`, extra);
   }
   return out;
 }

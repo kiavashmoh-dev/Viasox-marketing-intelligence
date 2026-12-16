@@ -182,14 +182,82 @@ const PLAYS = {
     return JSON.stringify({ [field]: (c[field] || '') + tag });
   },
 
-  // hint: {suggestion, current:{shot,line,overlay}, instruction}
+  // hint: {suggestion, current:{shot,line,overlay}, instruction, warnings}. An added row answers the whole row
+  // (the note goes in its on-screen text); a place outside the table answers the replacement words.
   async accept(cfg, opts, hint, signal) {
     await sleep(2000, signal);
     const s = hint.suggestion || {};
     const tag = ` (sample rewrite: ${hint.instruction})`;
+    if (s.kind === 'add-row') {
+      const c = s.cells && typeof s.cells === 'object' ? s.cells : {};
+      const shot = c.shot || (hint.current || {}).shot || 'Sample picture for the added row.';
+      return JSON.stringify({ row: { shot, line: c.line || '', overlay: `${c.overlay || ''}${tag}`.trim() } });
+    }
+    if (s.kind === 'change-place') return JSON.stringify({ text: `${s.proposed ?? s.current ?? ''}${tag}` });
     const field = s.field || 'line';
     const base = s.proposed || (hint.current || {})[field] || '';
     return JSON.stringify({ field, text: base + tag });
+  },
+
+  // "Apply it" on a card outside the table. hint: {suggestion, places:[{placeId, name, text}], rows, instruction,
+  // warnings}. The sample: an instruction that starts "Add" adds an entry after the last entry of the list its
+  // row names (Sets, Cast, …); quoted words found once in one place are replaced (by the proposed words, or with
+  // " (sample fix)" added); anything else changes nothing and leaves a sentence for her. A note holding
+  // "BAD-ANSWER" answers a place that is not in the brief (the helper must refuse it).
+  async 'accept-place'(cfg, opts, hint, signal) {
+    await sleep(600, signal);
+    const s = hint.suggestion || {};
+    const places = Array.isArray(hint.places) ? hint.places : [];
+    const note = String(hint.instruction || '');
+    if (note.includes('BAD-ANSWER')) return JSON.stringify({ changes: [{ placeId: 'nowhere[9]', current: 'x', value: 'y' }], adds: [], todo: '' });
+    const ask = String(s.instruction || '');
+    const head = String(s.row || '').split(/[,·]/)[0].trim().toLowerCase();
+    const list = places.filter((p) => /\[\d+\]$/.test(p.placeId) && !p.placeId.startsWith('strategy') && p.name.toLowerCase().startsWith(head));
+    if (/^add\b/i.test(ask) && list.length) {
+      const value = ask.replace(/^add( to [^:]+)?:\s*/i, '').trim() || 'SAMPLE: an added entry.';
+      return JSON.stringify({ changes: [], adds: [{ afterPlace: list[list.length - 1].placeId, value }], todo: '' });
+    }
+    const cur = String(s.current || '');
+    const holding = cur ? places.filter((p) => p.text.split(cur).length === 2) : [];
+    if (holding.length === 1) {
+      const changes = [{ placeId: holding[0].placeId, current: cur, value: s.proposed || `${cur} (sample fix)` }];
+      return JSON.stringify({ changes, adds: [], todo: /pattern|size/i.test(ask) ? 'Choose the pattern yourself (sample).' : '' });
+    }
+    return JSON.stringify({ changes: [], adds: [], todo: 'Nothing in the brief can say this yet: check it yourself (sample).' });
+  },
+
+  // A repair round, resumed in the review's session. hint: {round, problems:[{text, soft, suggestions}], sids}.
+  // The sample can fix one thing only: a picture over the checker's word cap is cut back under it (a trailing
+  // "(silent, N s)" kept). Any other problem is left as it was (as a run that could not fix it would).
+  async 'review-repair'(cfg, { cwd }, hint, signal, onEvent) {
+    const prog = path.join(cwd, 'PROGRESS.jsonl');
+    fs.appendFileSync(prog, JSON.stringify({ stage: 'review', line: `Rewriting the suggestions the check flagged (sample, round ${hint.round}).` }) + '\n');
+    onEvent({ type: 'progress', text: 'Rewriting flagged suggestions' });
+    await sleep(800, signal);
+    const rj = path.join(cwd, 'REVIEW.json');
+    const review = JSON.parse(fs.readFileSync(rj, 'utf8'));
+    const bySid = new Map();
+    for (const p of hint.problems || []) for (const sid of p.suggestions || []) { if (!bySid.has(sid)) bySid.set(sid, []); bySid.get(sid).push(p); }
+    let fixed = 0;
+    for (const x of review.suggestions || []) {
+      const probs = (bySid.get(x.id) || []).filter((p) => !p.soft);
+      if (!probs.length) continue;
+      const caps = probs.map((p) => (String(p.text).match(/picture over (\d+) words/) || [])[1]);
+      if (caps.some((c) => !c)) continue; // a problem the sample cannot fix
+      const cap = Math.min(...caps.map(Number));
+      const cut = (shot) => {
+        const tail = (String(shot).match(/\s*\(silent, [\d.]+ s\)\s*$/) || [''])[0];
+        const words = String(shot).slice(0, String(shot).length - tail.length).split(/\s+/).filter(Boolean);
+        return [...words.slice(0, Math.max(1, cap - 6 - tail.trim().split(/\s+/).filter(Boolean).length)), tail.trim()].filter(Boolean).join(' ');
+      };
+      if (x.cells && typeof x.cells.shot === 'string') { x.cells.shot = cut(x.cells.shot); if (x.field === 'shot') x.proposed = x.cells.shot; }
+      else if (x.field === 'shot' && typeof x.proposed === 'string') x.proposed = cut(x.proposed);
+      fixed++;
+    }
+    fs.writeFileSync(rj, JSON.stringify(review, null, 2));
+    fs.appendFileSync(path.join(cwd, 'REVIEW.md'), `\n(sample repair round ${hint.round}: ${fixed} suggestion(s) rewritten)\n`);
+    fs.appendFileSync(prog, JSON.stringify({ stage: 'review', line: `Rewrote ${fixed} suggestion(s) (sample).` }) + '\n');
+    return `Rewrote ${fixed}, added 0, withdrew 0 (sample).`;
   },
 
   // hint: {titles:[…], rows:[…], depth}
@@ -214,12 +282,60 @@ const PLAYS = {
       const md = hit.replace(/\.json$/, '.md');
       fs.writeFileSync(path.join(cwd, 'REVIEW.md'), fs.existsSync(md) ? fs.readFileSync(md, 'utf8') : '# Review\n\n(sample: the fixture had no report)\n');
     } else {
-      const made = madeUpReview(hint);
+      const made = madeUpReview(hint, readPlaces(cwd));
       fs.writeFileSync(path.join(cwd, 'REVIEW.json'), JSON.stringify(made, null, 2));
       fs.writeFileSync(path.join(cwd, 'REVIEW.md'), `# Review of ${made.brief} (sample)\n\n**Verdict:** ${made.verdict}. ${made.verdictWhy}\n\nThis is a made-up review from the fake engine.\n`);
     }
     fs.writeFileSync(path.join(cwd, 'REVIEW-notes.md'), '# Notes (sample)\n\nNothing was cut in this sample review.\n');
     return 'Sample review written.';
+  },
+
+  // The supervisor after a writing run delivered. hint: {titles, rows, formatId, task}. Writes SUPERVISION.json
+  // (invented sample text): one change marked apply (the engine applies it), one left as a card, the gates,
+  // one thing the run missed and an entry for the record.
+  async 'supervise-batch'(cfg, { cwd }, hint, signal, onEvent) {
+    await superviseSteps(cwd, ['Reading the delivered brief and the run\'s files', 'Checking the four stops', 'The audit'], signal, onEvent);
+    const pick = sampleRows(hint, readPlaces(cwd));
+    const sug = [];
+    const a = pick(0); const b = pick(2);
+    if (a) sug.push({ id: 'sv1', group: 'sv-g1', rank: 2, source: 'supervisor', kind: 'change-line', row: a.label, field: 'line', current: a.line, proposed: `${a.line} (supervisor sample)`, title: 'Sample: a line the supervisor fixed', why: 'A made-up finding from the fake supervisor.', apply: true, rule: 'sample rule (made up)' });
+    if (b && b.shot) sug.push({ id: 'sv2', group: 'sv-g2', rank: 3, source: 'supervisor', kind: 'change-visual', row: b.label, field: 'shot', current: b.shot, proposed: `${firstWords(b.shot, 3)} (supervisor sample picture)${b.shot.slice(b.shot.indexOf(firstWords(b.shot, 3)) + firstWords(b.shot, 3).length)}`, title: 'Sample: a picture for her to decide', why: 'A made-up judgment call: left for the strategist.', apply: false, rule: 'sample rule (made up)' });
+    const sv = {
+      verdict: 'Ready after the fixes below', verdictWhy: 'A sample supervision from the fake engine.',
+      gates: ['A', 'B', 'C1', 'C2'].map((g) => ({ gate: g, present: g !== 'C2', obeyed: g !== 'C2', note: g === 'C2' ? 'Sample: this stop left no file.' : '' })),
+      suggestions: sug, toRule: [], missed: [{ class: 'sample class', where: a ? a.label : 'the brief', stage: 'C2' }],
+      recordEntry: { brief: (hint.titles || [])[0] || 'brief', date: '2026-01-01', batch: 'sample', format: hint.formatId || '', product: '' },
+      notChecked: ['Sample: the fake supervisor reads nothing.'],
+    };
+    fs.writeFileSync(path.join(cwd, 'SUPERVISION.json'), JSON.stringify(sv, null, 2));
+    fs.writeFileSync(path.join(cwd, 'SUPERVISION.md'), '# Supervision (sample)\n\nA made-up report from the fake engine.\n');
+    return `${sv.verdict}: 1 change to apply, ${sug.length - 1} left (sample).`;
+  },
+
+  // The supervisor after a review. hint: {titles, rows, formatId}. Stamps every suggestion of REVIEW.json: the
+  // first endorsed, the first other line change corrected, the next not recommended, the rest endorsed; and
+  // adds one suggestion of its own.
+  async 'supervise-review'(cfg, { cwd }, hint, signal, onEvent) {
+    await superviseSteps(cwd, ['Reading the review and the check', 'Stamping each suggestion'], signal, onEvent);
+    const review = JSON.parse(fs.readFileSync(path.join(cwd, 'REVIEW.json'), 'utf8'));
+    const list = Array.isArray(review.suggestions) ? review.suggestions : [];
+    const first = list[0];
+    const fixable = list.find((x) => x !== first && x.kind === 'change-line' && typeof x.proposed === 'string' && x.proposed.includes('(sample fix)'));
+    const notRec = list.find((x) => x !== first && x !== fixable);
+    const stamps = list.map((x) => {
+      if (x === fixable) return { id: x.id, stamp: 'corrected', proposed: x.proposed.replace('(sample fix)', '(supervisor wording)'), reason: 'Sample: better words for the same fix.' };
+      if (x === notRec) return { id: x.id, stamp: 'not-recommended', reason: 'Sample: the supervisor does not recommend this one.' };
+      return { id: x.id, stamp: 'endorsed', reason: 'Sample: the supervisor agrees.' };
+    });
+    const pick = sampleRows(hint, readPlaces(cwd));
+    const taken = new Set(list.map((x) => x.row));
+    let own = null;
+    for (let i = 0; i < 8 && !own; i++) { const r = pick(6 + i); if (r && !taken.has(r.label)) own = r; }
+    const suggestions = own ? [{ id: 'sv1', group: 'sv-g1', rank: 3, source: 'supervisor', kind: 'change-line', row: own.label, field: 'line', current: firstWords(own.line, 5), proposed: `${firstWords(own.line, 5)} (supervisor sample)`, title: 'Sample: what the review missed', why: 'A made-up finding from the fake supervisor.', rule: 'sample rule (made up)' }] : [];
+    const sv = { verdict: 'The review holds, with one correction', verdictWhy: 'A sample supervision of the review from the fake engine.', gates: [], stamps, suggestions, toRule: [], missed: own ? [{ class: 'sample class', where: own.label, stage: 'the review' }] : [], notChecked: [] };
+    fs.writeFileSync(path.join(cwd, 'SUPERVISION.json'), JSON.stringify(sv, null, 2));
+    fs.writeFileSync(path.join(cwd, 'SUPERVISION.md'), '# Supervision of the review (sample)\n\nA made-up report from the fake engine.\n');
+    return `${sv.verdict}: ${stamps.length} stamps (sample).`;
   },
 
   // hint: {} → the tasks the fake reads off any screenshot
@@ -279,24 +395,77 @@ function mergeDone(cwd, done) {
   return [...m.values()];
 }
 
-function madeUpReview(hint) {
-  const rows = (hint.rows || []).filter((r) => r.line && r.line.split(/\s+/).length >= 4);
-  const pick = (i) => rows[Math.min(rows.length - 1, i)];
+function readPlaces(dir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, 'PLACES.json'), 'utf8')).places || []; } catch { return []; }
+}
+
+async function superviseSteps(cwd, steps, signal, onEvent) {
+  for (const st of steps) {
+    fs.appendFileSync(path.join(cwd, 'PROGRESS.jsonl'), JSON.stringify({ stage: 'supervise', line: `${st} (sample).` }) + '\n');
+    onEvent({ type: 'progress', text: st });
+    await sleep(500, signal);
+  }
+}
+
+const firstWords = (s, n) => String(s || '').split(/\s+/).slice(0, n).join(' ');
+
+// Rows a sample may change safely: a spoken line of 4 to 15 words that no note quotes, with a short picture.
+function sampleRows(hint, places = []) {
+  const placeText = places.map((p) => p.text).join('\n');
+  const wc = (s) => String(s || '').split(/\s+/).filter(Boolean).length;
+  const all = (hint.rows || []).filter((r) => r.line && wc(r.line) >= 4);
+  const calm = all.filter((r) => wc(r.line) <= 15 && wc(r.shot) <= 28 && !placeText.includes(firstWords(r.line.replace(/^[A-Z][A-Z .'-]*:\s*/, ''), 4)));
+  const rows = calm.length >= 5 ? calm : all;
+  return (i) => (rows.length ? rows[Math.min(rows.length - 1, i)] : null);
+}
+
+const DRAMA_LABEL = /^S\d+\s*·\s*\d+/;
+const FILLER = (n) => Array.from({ length: n }, () => 'sample').join(' ');
+
+// A made-up review on any brief (the fake's own sample text). For a drama brief it plays the case the repair
+// round is for: an added row whose picture runs over the checker's cap (the repair cuts it back) and a change
+// to a place outside the table. Two line changes share group f1 (a set). A deep review adds s6, a picture the
+// sample repair cannot make safe: it stays marked after the last round.
+function madeUpReview(hint, places = []) {
+  const placeText = places.map((p) => p.text).join('\n');
   const firstWords = (s, n) => s.split(/\s+/).slice(0, n).join(' ');
+  const wc = (s) => String(s || '').split(/\s+/).filter(Boolean).length;
+  const all = (hint.rows || []).filter((r) => r.line && wc(r.line) >= 4);
+  // Lines that no note quotes, short enough to take two more words, with a short picture.
+  const calm = all.filter((r) => wc(r.line) <= 15 && wc(r.shot) <= 28 && !placeText.includes(firstWords(r.line.replace(/^[A-Z][A-Z .'-]*:\s*/, ''), 4)));
+  const rows = calm.length >= 5 ? calm : all;
+  const pick = (i) => rows[Math.min(rows.length - 1, i)];
+  const drama = (hint.rows || []).some((r) => DRAMA_LABEL.test(r.label || ''));
   const sug = [];
   if (rows.length) {
-    const a = pick(0);
-    sug.push({ id: 's1', group: 'f1', rank: 2, source: 'new', kind: 'change-line', row: a.label, field: 'line', current: firstWords(a.line, 5), proposed: `${firstWords(a.line, 5)} (sample fix)`, title: 'Sample: the opening words could land harder', why: 'A made-up finding from the fake engine, to try Accept.' });
+    const why = 'A made-up finding from the fake engine.';
+    const a = pick(0); const a2 = pick(4);
+    sug.push({ id: 's1', group: 'f1', rank: 2, source: 'new', kind: 'change-line', row: a.label, field: 'line', current: firstWords(a.line, 5), proposed: `${firstWords(a.line, 5)} (sample fix)`, title: 'Sample: the opening words could land harder', why: `${why} To try Accept.` });
+    if (a2 !== a) sug.push({ id: 's1b', group: 'f1', rank: 2, source: 'new', kind: 'change-line', row: a2.label, field: 'line', current: firstWords(a2.line, 5), proposed: `${firstWords(a2.line, 5)} (sample fix)`, title: 'Sample: the opening words could land harder', why: `${why} The second of a set.` });
     const b = pick(2);
-    sug.push({ id: 's2', group: 'f2', rank: 3, source: 'new', kind: 'instruction', row: b.label, field: 'line', current: firstWords(b.line, 4), instruction: 'Say the feature in plain words (sample).', title: 'Sample: plain words', why: 'A made-up instruction with no ready text, to try Accept with a note.' });
+    sug.push({ id: 's2', group: 'f2', rank: 3, source: 'new', kind: 'instruction', row: b.label, field: 'line', current: firstWords(b.line, 4), instruction: 'Say the feature in plain words (sample).', title: 'Sample: plain words', why: `${why} No ready text: Accept with a note.` });
     const c = pick(3);
-    sug.push({ id: 's3', group: 'f3', rank: 3, source: 'new', kind: 'change-visual', row: c.label, field: 'shot', current: firstWords(c.shot || c.label, 3), proposed: `${firstWords(c.shot || c.label, 3)} (sample picture fix)`, title: 'Sample: the picture', why: 'A made-up visual finding.' });
-    sug.push({ id: 's4', group: 'f4', rank: 3, source: 'new', kind: 'add-row', row: pick(1).label, afterRow: pick(1).label, field: 'line', current: '', proposed: 'A sample added line that answers the reader.', instruction: 'Picture: a sample picture for the added line.', title: 'Sample: one line is missing', why: 'A made-up add-row finding.' });
+    const cs = c.shot || c.label; const head3 = firstWords(cs, 3);
+    sug.push({ id: 's3', group: 'f3', rank: 3, source: 'new', kind: 'change-visual', row: c.label, field: 'shot', current: cs, proposed: `${head3} (sample picture fix)${cs.slice(cs.indexOf(head3) + head3.length)}`, title: 'Sample: the picture', why });
+    const d = pick(1);
+    const shot = drama ? `AI sample picture of the same room, held still, ${FILLER(40)} (silent, 2 s)` : (d.shot || 'Sample picture for the added row.');
+    sug.push({ id: 's4', group: 'f4', rank: 3, source: 'new', kind: 'add-row', row: d.label, afterRow: d.label, field: 'shot', current: '', proposed: shot, cells: { shot, line: '', overlay: '' }, title: 'Sample: one beat is missing', why: `${why} A whole new row.` });
+    const quiet = places.filter((p) => wc(p.text) >= 4 && !/["“”‘’]/.test(p.text));
+    const pl = (quiet.length ? quiet : places.filter((p) => wc(p.text) >= 4)).find((p) => p.text.split(firstWords(p.text, 3)).length === 2);
+    if (pl) {
+      const cur = firstWords(pl.text, 3);
+      sug.push({ id: 's5', group: 'f5', rank: 3, source: 'new', kind: 'change-place', place: pl.placeId, row: pl.name, current: cur, proposed: `${cur} (sample)`, title: 'Sample: a note outside the table', why: `${why} A place outside the script table.` });
+    }
+    if (hint.depth === 'deep') {
+      const e = pick(5);
+      sug.push({ id: 's6', group: 'f6', rank: 3, source: 'new', kind: 'change-visual', row: e.label, field: 'shot', current: e.shot, proposed: `Sample picture with no tag, ${FILLER(40)}`, title: 'Sample: a picture the check holds back', why: `${why} The sample repair cannot make it safe.` });
+    }
   }
   return {
     brief: (hint.titles || [])[0] || 'brief', format: '', product: '', depth: hint.depth || 'default',
     verdict: 'Ready after the fixes below', verdictWhy: 'Sample review from the fake engine; the concept holds.',
-    counts: { rank1: 0, rank2: 1, polish: sug.length - 1, toRule: 0, keptByRule: 0 },
+    counts: { rank1: 0, rank2: sug.filter((x) => x.rank === 2).length, polish: sug.filter((x) => x.rank === 3).length, toRule: 0, keptByRule: 0 },
     confirmBeforeBuild: [], suggestions: sug, toRule: [], keptByRule: [], holdsUp: ['The structure follows its reference (sample).'],
+    gate: { checkerRun: true, problemsBefore: 0, problemsAfter: 0, groupsComplete: true, withdrawn: [] },
   };
 }

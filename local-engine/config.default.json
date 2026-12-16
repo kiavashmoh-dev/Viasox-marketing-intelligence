@@ -13,7 +13,8 @@
   "skills": {
     "drama": "ai-drama-scripts",
     "writing": "weekly-scripts",
-    "review": "comprehensive-review"
+    "review": "comprehensive-review",
+    "supervisor": "supervisor"
   },
   "node": "~/local/node/bin/node",
   "python3": "/usr/bin/python3",
@@ -41,7 +42,8 @@
     "batch": "auto",
     "review": "auto",
     "regen": "dontAsk",
-    "intake": "dontAsk"
+    "intake": "dontAsk",
+    "supervise": "auto"
   },
   "tools": {
     "batch": [
@@ -113,6 +115,31 @@
       "Bash(mkdir *)",
       "Bash(cp *)"
     ],
+    "supervise": [
+      "Read",
+      "Write",
+      "Edit",
+      "Glob",
+      "Grep",
+      "Skill",
+      "Agent",
+      "Task",
+      "TodoWrite",
+      "Bash(python3 *)",
+      "Bash(/usr/bin/python3 *)",
+      "Bash(PYTHONPATH=*)",
+      "Bash(cd *)",
+      "Bash(ls *)",
+      "Bash(cat *)",
+      "Bash(grep *)",
+      "Bash(wc *)",
+      "Bash(head *)",
+      "Bash(tail *)",
+      "Bash(diff *)",
+      "Bash(shasum *)",
+      "Bash(cp *)",
+      "Bash(mkdir *)"
+    ],
     "regen": [
       "Read",
       "Glob",
@@ -122,7 +149,7 @@
       "Read"
     ]
   },
-  "_toolsNote": "WebSearch is in the batch and review lists on purpose: the skills check medical sources and claims on the web. Opening arbitrary pages (WebFetch) is left out of unattended runs.",
+  "_toolsNote": "WebSearch is in the batch and review lists on purpose: the skills check medical sources and claims on the web. Opening arbitrary pages (WebFetch) is left out of unattended runs. The supervisor's list has neither: it reads files, starts helper agents and runs python, and writes only in its own folder.",
   "denyTools": [
     "Edit(~/.claude/skills/**)",
     "Write(~/.claude/skills/**)",
@@ -140,8 +167,20 @@
     "batch": 360,
     "review": 120,
     "regen": 6,
-    "intake": 4
+    "intake": 4,
+    "supervise": 90
   },
+  "review": {
+    "repairRounds": 2
+  },
+  "supervisor": {
+    "enabled": true,
+    "autoApply": true
+  },
+  "_supervisorNote": "The supervisor (contract 2026-12-15, Part 4) runs after a writing run delivers a brief and after a review, always on the model fixed in lib/engine/claude.mjs (SUPERVISOR_MODEL; no setting changes it). enabled false stops every supervisor run (and the writing run's four stops); autoApply false turns every change it marks to apply into a card. A missing supervisor skill skips the passes with a plain note.",
+  "_reviewNote": "repairRounds: after a review writes its suggestions, the engine tries them on a copy of the brief; when they would add a problem, the review's own session is resumed to rewrite those suggestions, at most this many times.",
+  "lessonsDir": "~/Desktop/VIASOX/Viasox Skills/supervisor-record",
+  "_lessonsNote": "Outside this repository. The helper itself appends decisions.jsonl here (each accept, note, dismiss, reopen and override); runs may not write here.",
   "limits": {
     "jsonMB": 2,
     "uploadMB": 30,

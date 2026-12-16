@@ -22,7 +22,18 @@ export function findClaude(cfg) {
 // minutes after the main turn ends unless this variable says otherwise (saved headless.md, "Background
 // tasks at exit"); 0 = no ceiling. The run's own time limit (timeoutsMinutes) still bounds the run.
 export const BG_WAIT_VAR = 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS';
-const WAITS_FOR_HELPERS = new Set(['batch', 'review']);
+const WAITS_FOR_HELPERS = new Set(['batch', 'review', 'supervise']);
+
+// The supervisor always runs on this model (contract 2026-12-15, Part 4). It is a constant on purpose: a
+// user config.json is merged over the defaults, so a config value alone could be changed; this cannot.
+// A supervise run whose stream reports another model is failed.
+export const SUPERVISOR_MODEL = 'claude-fable-5-2';
+// True when the model the stream's init event reports is the supervisor's model (an id with a date or a
+// context suffix after it counts, e.g. claude-fable-5-2[1m] or claude-fable-5-2-20261201).
+export function isSupervisorModel(m) {
+  const s = String(m || '').trim().toLowerCase();
+  return s === SUPERVISOR_MODEL || s.startsWith(SUPERVISOR_MODEL + '[') || s.startsWith(SUPERVISOR_MODEL + '-');
+}
 
 // The environment for one run: every child's PATH, plus the background wait for batch and review runs
 // (their resumed sessions included: an answer or a retry runs as kind 'batch').
@@ -51,6 +62,16 @@ export function stopReasonFrom(stderr) {
 // A resume that Claude Code refused because it does not know the session.
 export function resumeRefused(text) {
   return /no conversation found|session[^\n]{0,40}not found|could not (?:find|resume)[^\n]{0,30}session/i.test(String(text || ''));
+}
+
+// The kind of run a purpose is (its tools, model, permission mode and background wait): resumed batch
+// sessions (answer, retry) are batch runs; a review's repair round resumes the review's own session.
+export function runKind(purpose) {
+  if (purpose === 'answer' || purpose === 'retry') return 'batch';
+  if (purpose === 'review-repair') return 'review';
+  if (purpose === 'accept' || purpose === 'accept-place') return 'regen';
+  if (purpose === 'supervise-batch' || purpose === 'supervise-review' || purpose === 'supervise') return 'supervise';
+  return purpose;
 }
 
 const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
@@ -104,8 +125,10 @@ export function createClaudeEngine(cfg, log = console.log) {
     const addDirs = workDir !== cwd ? [workDir] : [];
     probe(true);
     const cmd = status.command;
-    const kind = purpose === 'answer' || purpose === 'retry' ? 'batch' : purpose === 'accept' ? 'regen' : purpose;
-    const args = buildArgs({ prompt, resumeSessionId, tools, permissionMode: (cfg.permissionModes || {})[kind], addDirs, model: (cfg.models || {})[kind] });
+    const kind = runKind(purpose);
+    // A supervise run takes the constant model, whatever config.models or config.model say.
+    const model = kind === 'supervise' ? SUPERVISOR_MODEL : (cfg.models || {})[kind];
+    const args = buildArgs({ prompt, resumeSessionId, tools, permissionMode: (cfg.permissionModes || {})[kind], addDirs, model });
     const runDir = path.join(workDir, '.engine');
     fs.mkdirSync(runDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -124,7 +147,7 @@ export function createClaudeEngine(cfg, log = console.log) {
       if (child.pid) children.add(child.pid);
       const transcript = fs.createWriteStream(path.join(runDir, `stream-${stamp}.jsonl`));
       let sessionId = resumeSessionId || null; let result = null; let buf = ''; let stderr = ''; let authFail = false;
-      let finished = false; let killedFor = null;
+      let finished = false; let killedFor = null; let wrongModel = null;
 
       const kill = (why) => {
         if (finished || killedFor) return;
@@ -140,7 +163,16 @@ export function createClaudeEngine(cfg, log = console.log) {
 
       const handle = (ev) => {
         if (ev.session_id && !sessionId) { sessionId = ev.session_id; onEvent({ type: 'session', sessionId }); }
-        if (ev.type === 'system' && ev.subtype === 'init') { onEvent({ type: 'progress', text: 'The engine started.' }); return; }
+        if (ev.type === 'system' && ev.subtype === 'init') {
+          // The supervisor must run on its own model: read the model the program reports and stop otherwise.
+          if (kind === 'supervise' && !isSupervisorModel(ev.model)) {
+            wrongModel = String(ev.model || 'an unnamed model');
+            kill('wrong-model');
+            return;
+          }
+          onEvent({ type: 'progress', text: 'The engine started.' });
+          return;
+        }
         if (ev.type === 'system' && ev.subtype === 'api_retry') {
           if (ev.error === 'authentication_failed' || ev.error === 'oauth_org_not_allowed') authFail = true;
           onEvent({ type: 'progress', text: `The engine is retrying (attempt ${ev.attempt || '?'}).` });
@@ -183,6 +215,7 @@ export function createClaudeEngine(cfg, log = console.log) {
         let error = null;
         if (killedFor === 'cancelled') error = 'Stopped.';
         else if (killedFor === 'timeout') error = 'The engine took too long and was stopped.';
+        else if (killedFor === 'wrong-model') error = `The supervisor must run on ${SUPERVISOR_MODEL}, but the engine started it on ${wrongModel}, so it was stopped.`;
         else if (!ok) error = status.signedIn === false ? 'The engine is not signed in. Open Terminal, run claude, and sign in.' : (text || stderr.trim().split('\n').pop() || `The engine stopped (exit ${code}).`).slice(0, 400);
         if (stderr.trim()) fs.writeFileSync(path.join(runDir, `stderr-${stamp}.txt`), stderr);
         const stopReason = stopReasonFrom(stderr);

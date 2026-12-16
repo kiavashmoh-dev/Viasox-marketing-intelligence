@@ -28,6 +28,8 @@ export class Workspace {
   briefDir(id) { return path.join(this.root, 'briefs', checkId('brief', id)); }
   refDir(id) { return path.join(this.root, 'references', checkId('ref', id)); }
   reviewDir(briefId, reviewId) { return path.join(this.briefDir(briefId), 'review', checkId('review', reviewId)); }
+  // The supervisor's record of a delivered brief: review-shaped, with a review id, in its own folder.
+  supervisionDir(briefId, reviewId) { return path.join(this.briefDir(briefId), 'supervision', checkId('review', reviewId)); }
   intakeDir(id) { return path.join(this.root, 'intake', checkId('intake', id)); }
   list(kind) {
     const folder = { batch: 'batches', brief: 'briefs', ref: 'references' }[kind];

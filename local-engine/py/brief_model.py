@@ -4,7 +4,8 @@ numbers in the brief's own statements, rebuilding doc.json, check warnings, snap
 A brief folder:
   content.json   the skill's content JSON (only when the brief came from a run); the rows live here
   doc.json       the three-tab document JSON; for a brief that came from a .docx the rows live in its script table
-  editor.json    row ids, origin, name, format, skill path, pace, week facts, the last warnings, the version counter
+  editor.json    row ids, origin, name, format, skill path, pace, week facts, the last warnings, the version counter, and
+                 authored: {rowId: {field: text}} for the cells the strategist typed herself (apply --by strategist)
   versions/<n>.json   the three files' exact text before change n (undo writes them back and deletes the snapshot)
 """
 import datetime
@@ -29,13 +30,16 @@ FORMAT_OF_KIND = {'drama': 'ai-drama', 'ailifestyle': 'ai-lifestyle', 'animation
                   'gif': 'gif', 'ugc': 'ugc', 'founder': 'founder'}
 KIND_OF_VISUAL = [(r'AI DRAMA', 'drama'), (r'AI LIFESTYLE', 'ailifestyle'), (r'ANIMATION', 'animation'), (r'LIBRARY', 'editing'),
                   (r'SHOT / ACTION', 'ugc'), (r'ON CAMERA', 'founder'), (r'AI GENERATED / LIBRARY', 'gif')]
+# The capitals that open a note ("THREE EXPORTS: ...", "RUTH: 66, ...", "LOOK: ..."): a place's readable name.
+PLACE_LEAD_RX = re.compile(r"\s*([A-Z][A-Z0-9 &/'’()+.-]{1,60}?)(?:\s*\([^)]{0,40}\))?\s*(?::|—| - )")
 SALES = ["black friday", "cyber monday", "prime day", "anniversary", "holiday sale", "halloween", "we made too much"]
 
 
 class OpError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, extra=None):
         super().__init__(message)
         self.code, self.message = code, message
+        self.extra = extra or {}   # more fields for the answer (e.g. 'new' for would_regress)
 
 
 # ------------------------------------------------------------------------------------------------ small helpers
@@ -201,18 +205,24 @@ class Brief:
     # --- text fields other than row labels (for label references and statements)
     def text_slots(self):
         """[(place, container, key)] for every string that may name a row label, except the row labels themselves."""
+        return [(place, cont, k) for place, cont, k, _pid in self._slots()]
+
+    def _slots(self):
+        """[(place, container, key, placeId)]: the walk behind text_slots() and places(). placeId is a stable path to the
+        string (None for the script-table cells): from a run 'duration', 'bullets[1]', 'strategy[0].fields[3]'; from a .docx
+        'tab[0].block[3].rows[5].value[0]', 'tab[1].block[9].items[2]', 'tab[2].block[3].groups[0].fields[1]'."""
         slots = []
 
-        def walk(x, place, skip_keys=()):
+        def walk(x, place, path, skip_keys=()):
             if isinstance(x, dict):
                 for k, v in x.items():
                     if k in skip_keys: continue
-                    if isinstance(v, str): slots.append((place, x, k))
-                    else: walk(v, place, skip_keys)
+                    if isinstance(v, str): slots.append((place, x, k, f"{path}.{k}"))
+                    else: walk(v, place, f"{path}.{k}", skip_keys)
             elif isinstance(x, list):
                 for i, v in enumerate(x):
-                    if isinstance(v, str): slots.append((place, x, i))
-                    else: walk(v, place, skip_keys)
+                    if isinstance(v, str): slots.append((place, x, i, f"{path}[{i}]"))
+                    else: walk(v, place, f"{path}[{i}]", skip_keys)
 
         if self.from_run:
             c = self.content
@@ -221,35 +231,76 @@ class Brief:
                 place = {'duration': 'the Duration', 'bullets': 'the BEFORE YOU EXPORT notes', 'script_note': 'the script note',
                          'strategy': 'the Strategy tab', 'spec': 'the spec', 'editor_note': 'the editor note',
                          'cast': 'the Cast', 'sets': 'the Sets', 'format': 'the Format row'}.get(k, 'the brief')
-                if isinstance(v, str): slots.append((place, c, k))
+                if isinstance(v, str): slots.append((place, c, k, k))
                 elif k == 'strategy' and isinstance(v, list):
-                    for sec in v:
-                        for fx in (sec.get('fields') or []) if isinstance(sec, dict) else []:
+                    for si, sec in enumerate(v):
+                        for fi, fx in enumerate((sec.get('fields') or []) if isinstance(sec, dict) else []):
                             if isinstance(fx, list) and len(fx) == 2 and all(isinstance(x, str) for x in fx):
-                                slots.append((f"the Strategy tab's {fx[0]}", fx, 1))
-                            else: walk(fx, place)
-                else: walk(v, place)
+                                slots.append((f"the Strategy tab's {fx[0]}", fx, 1, f"strategy[{si}].fields[{fi}]"))
+                            else: walk(fx, place, f"strategy[{si}].fields[{fi}]")
+                else: walk(v, place, k)
             for r in c['rows']:
                 for k in ('shot', 'line', 'overlay'):
-                    if isinstance(r.get(k), str): slots.append((r['label'], r, k))
+                    if isinstance(r.get(k), str): slots.append((r['label'], r, k, None))
         else:
-            for tab in self.doc['tabs']:
-                for b in tab['blocks']:
+            for ti, tab in enumerate(self.doc['tabs']):
+                for bj, b in enumerate(tab['blocks']):
                     kd = b['kind']
+                    at = f"tab[{ti}].block[{bj}]"
                     if kd in ('title', 'heading', 'readThroughLabel', 'readThrough'): continue
-                    if kd == 'paragraph': slots.append((f"the {tab['title']} tab", b, 'text'))
-                    elif kd == 'bullets': walk(b['items'], 'the BEFORE YOU EXPORT notes')
+                    if kd == 'paragraph': slots.append((f"the {tab['title']} tab", b, 'text', f"{at}.text"))
+                    elif kd == 'bullets': walk(b['items'], 'the BEFORE YOU EXPORT notes', f"{at}.items")
                     elif kd == 'kvTable':
-                        for r in b['rows']:
-                            walk(r['value'], 'the Format row' if r['label'].strip() == 'Format' else 'the ' + r['label'])
+                        for ri, r in enumerate(b['rows']):
+                            walk(r['value'], 'the Format row' if r['label'].strip() == 'Format' else 'the ' + r['label'], f"{at}.rows[{ri}].value")
                     elif kd == 'scriptTable':
                         for r in b['rows']:
-                            for k in ('shot', 'line', 'overlay'): slots.append((r['label'], r, k))
+                            for k in ('shot', 'line', 'overlay'): slots.append((r['label'], r, k, None))
                     elif kd == 'strategyTable':
-                        for g in b['groups']:
-                            for fx in g['fields']:
-                                slots.append((f"the Strategy tab's {fx['field']}" if fx.get('field') else 'the Strategy tab', fx, 'direction'))
+                        for gi, g in enumerate(b['groups']):
+                            for fi, fx in enumerate(g['fields']):
+                                slots.append((f"the Strategy tab's {fx['field']}" if fx.get('field') else 'the Strategy tab', fx, 'direction',
+                                              f"{at}.groups[{gi}].fields[{fi}]"))
         return slots
+
+    def places(self):
+        """[{placeId, name, text}] for every non-empty string of the brief outside the script-table cells, on the same walk as
+        text_slots(). name is readable ('BEFORE YOU EXPORT · THREE EXPORTS', 'Cast · RUTH', 'Strategy · Avatar')."""
+        out, seen = [], {}
+        for place, cont, k, pid in self._slots():
+            if pid is None: continue
+            t = cont[k]
+            if not isinstance(t, str) or not t.strip(): continue
+            name = self._place_name(place, pid, t)
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1: name = f"{name} ({seen[name]})"
+            out.append({'placeId': pid, 'name': name, 'text': t})
+        return out
+
+    def place_slot(self, pid):
+        """(place, container, key) of a placeId, or None."""
+        if not pid: return None
+        for place, cont, k, p in self._slots():
+            if p == pid: return place, cont, k
+        return None
+
+    def _place_name(self, place, pid, text):
+        lead = PLACE_LEAD_RX.match(text or '')
+        lead = lead.group(1).strip() if lead else ''
+        if place.startswith("the Strategy tab's "): return 'Strategy · ' + place[len("the Strategy tab's "):]
+        if self.from_run:
+            m = re.match(r'^([a-z_]+)(?:\[(\d+)\])?', pid)
+            k, i = m.group(1), m.group(2)
+            base = {'duration': 'Duration', 'format': 'Format', 'script_note': 'Script note', 'socks': 'Socks',
+                    'bullets': 'BEFORE YOU EXPORT', 'spec': 'Production Spec', 'editor_note': 'Editor Note', 'cast': 'Cast',
+                    'sets': 'Sets', 'strategy': 'Strategy'}.get(k, k.replace('_', ' ').capitalize())
+            if i is None: return base
+            return f"{base} · {lead}" if lead else f"{base} · {int(i) + 1}"
+        if place == 'the BEFORE YOU EXPORT notes': base = 'BEFORE YOU EXPORT'
+        elif place == 'the Format row': base = 'Format'
+        elif place.endswith(' tab'): return place[len('the '):-len(' tab')] + ' note'
+        else: base = place[len('the '):] if place.startswith('the ') else place
+        return f"{base} · {lead}" if lead else base
 
     def statement_slots(self):
         """[(place, container, key, primary)] the places that state the word count, runtime or clip count."""
@@ -286,20 +337,28 @@ class Brief:
             self.doc = self.bl._dialogue_layout(self.doc)
 
     # --- check.py
-    def run_check(self):
+    def check_lines(self):
+        """-> (lines [{rowId, level, text}], error or None). error is set when the checker could not run (no week settings,
+        a crash, a timeout); lines is then empty."""
         wk = self.editor.get('week') or {}
         entry = wk.get('brief')
         if not entry:
-            return [{'rowId': None, 'level': 'judge', 'text': 'The checker was not run: this brief has no week settings.'}]
+            return [], 'The checker was not run: this brief has no week settings.'
         lines, err = skilllib.run_check(self.editor['skill'], self.doc, entry, wk.get('shared') or {})
         if err:
-            return [{'rowId': None, 'level': 'judge', 'text': err}]
+            return [], err
         out = []
         for level, text in lines:
             if wk.get('guessed') and re.search(r"runtime .* (window|reference)|never says '|does not name the sale|title is not an Asana", text):
                 continue
             out.append({'rowId': self.row_for_message(text), 'level': level, 'text': text})
-        return out
+        return out, None
+
+    def run_check(self):
+        lines, err = self.check_lines()
+        if err:
+            return [{'rowId': None, 'level': 'judge', 'text': err}]
+        return lines
 
     def row_for_message(self, msg):
         best = None
@@ -558,7 +617,7 @@ def update_statements(brief, old, new, hook_edits=()):
         rx = re.compile(r'(?<![\d.,:])' + str(n_old) + r'(?=' + follow + r')')
         return rx.subn(str(n_new), t)
 
-    def sub_runtime(t):
+    def sub_runtime(t, place):
         rx = re.compile(r'(?<![\d:.])' + re.escape(old['runtimeText']) + r'(?![\d])')
         hits = 0
 
@@ -566,6 +625,7 @@ def update_statements(brief, old, new, hook_edits=()):
             nonlocal hits
             before = t[max(0, m.start() - 24):m.start()].lower()
             if re.search(r'reference|window|first|\bat\b|from|to $', before): return m.group(0)
+            if _ref_length_kept(brief, place, t, m.start(), m.group(0), old['runtimeText']): return m.group(0)
             hits += 1
             return new['runtimeText']
         return rx.sub(f, t), hits
@@ -582,7 +642,7 @@ def update_statements(brief, old, new, hook_edits=()):
                 t, n2 = re.subn(r'(?<![\d:.])(\d{1,2}:\d{2})(?= of voice)', lambda m: fv(m), t)
                 if n2: hit.add('voice')
         if 'runtimeText' in changed:
-            t, n = sub_runtime(t)
+            t, n = sub_runtime(t, place)
             if n: hit.add('runtimeText')
         if 'clips' in changed:
             t, n = sub_num(t, old['clips'], new['clips'], r' clips\b')
@@ -595,12 +655,14 @@ def update_statements(brief, old, new, hook_edits=()):
             if n: hit.add('scenes')
         if t != t0: cont[k] = t
         if not primary: continue
+        # A statement that held the old figure was rewritten above; one that could not be matched stated another figure,
+        # so it was already out of date before this change (staleBefore: the no-regression check never counts it as new).
         if 'words' in changed and 'words' not in hit and re.search(r'\d+\s+(?:spoken |sung |scripted )?words\b', t0):
-            warns.append({'rowId': None, 'level': 'judge', 'text': f"{place} states a word count that could not be matched; it is now out of date (the script has {new['words']} spoken words)."})
+            warns.append({'rowId': None, 'level': 'judge', 'staleBefore': True, 'text': f"{place} states a word count that could not be matched; it is now out of date (the script has {new['words']} spoken words)."})
         if 'runtimeText' in changed and 'runtimeText' not in hit and re.search(r'\d:\d\d', t0):
-            warns.append({'rowId': None, 'level': 'judge', 'text': f"{place} states a runtime that could not be matched; it is now out of date (about {new['runtimeText']})."})
+            warns.append({'rowId': None, 'level': 'judge', 'staleBefore': True, 'text': f"{place} states a runtime that could not be matched; it is now out of date (about {new['runtimeText']})."})
         if 'clips' in changed and 'clips' not in hit and re.search(r'\d+ clips\b', t0):
-            warns.append({'rowId': None, 'level': 'judge', 'text': f"{place} states a clip count that could not be matched; it is now out of date ({new['clips']} clips)."})
+            warns.append({'rowId': None, 'level': 'judge', 'staleBefore': True, 'text': f"{place} states a clip count that could not be matched; it is now out of date ({new['clips']} clips)."})
         mentions_hooks = re.search(r'\bhook [2-9]\b', t0, re.I)
         if mentions_hooks and ('words' in changed or hook_edits):
             warns.append({'rowId': None, 'level': 'judge', 'text': f"{place} gives figures for the other hooks' exports; those were not brought up to date."})
@@ -640,6 +702,36 @@ def _skip(t, start, runtime):
     return bool(re.search(r'\bfrom\s*$|\bto\s*$', loc))
 
 
+OWN_SAID = re.compile(r'(?:about|around|roughly|approximately|runs?|runtime|length|cut to|~|≈)(?:\s+(?:is|of))?\s*:?\s*$', re.I)
+
+
+def _ref_text(brief):
+    """The reference's length as m:ss (the week's ref_s), or None when the week settings were guessed (a .docx brief)."""
+    wk = brief.editor.get('week') or {}
+    ref = (wk.get('brief') or {}).get('ref_s')
+    if wk.get('guessed') or not isinstance(ref, (int, float)) or ref <= 0: return None
+    return mmss(ref)
+
+
+def _ref_length_kept(brief, place, t, start, fig, own=None):
+    """True when a runtime figure is the reference's length, never this brief's: it is in a text about the reference (the
+    Adaptation Note, a sentence that speaks of the reference, 'reference' just before it) or it equals the week's ref_s, and
+    the words just before it do not say it is this brief's runtime ('about 5:08', 'runs 5:08', a Duration that opens with
+    it). Such a figure is never rewritten and never warned about, so a brief whose own runtime passes through the
+    reference's length leaves the reference's length as it was. own is the brief's runtime before the change: a figure
+    equal to it is not taken for the reference's length by the ref_s figure alone (with no word of the reference around
+    it, nothing tells the two apart, and the brief's own statement must keep following the film)."""
+    ref = _ref_text(brief)
+    by_ref_s = ref is not None and fig == ref and fig != own
+    about_ref = ('adaptation' in (place or '').lower() or _about_reference(t, start)
+                 or 'reference' in t[max(0, start - 24):start].lower() or by_ref_s)
+    if not about_ref: return False
+    loc = _local(t, start)[0]
+    if 'reference' in loc: return True
+    if OWN_SAID.search(loc): return False
+    return bool(t[:start].strip())   # a figure that opens its text (the Duration) is the brief's own
+
+
 def _says(place):
     return 'say' if place.endswith(('notes', 'Sets')) else 'says'
 
@@ -670,7 +762,8 @@ def update_other_statements(brief, old, new, changed):
             if h1:
                 seg = seg0 = h1.group(1)
                 if 'runtimeText' in changed:
-                    seg = RUNTIME_RX.sub(lambda m: new['runtimeText'] if m.group(0) == old['runtimeText'] and not _skip(seg0, m.start(), True) else m.group(0), seg)
+                    seg = RUNTIME_RX.sub(lambda m: new['runtimeText'] if m.group(0) == old['runtimeText'] and not _skip(seg0, m.start(), True)
+                                         and not _ref_length_kept(brief, place, seg0, m.start(), m.group(0), old['runtimeText']) else m.group(0), seg)
                 for f, fol, _ in NUM_FIGURES:
                     if f in changed and f in old and f in new:
                         seg = re.sub(r'(?<![\d.,:])(\d+)(?=' + fol + r')', lambda m, f=f: str(new[f]) if int(m.group(1)) == old[f] else m.group(0), seg)
@@ -683,15 +776,17 @@ def update_other_statements(brief, old, new, changed):
         t = t0
         stale = []
         if 'runtimeText' in changed:
-            t = RUNTIME_RX.sub(lambda m, t=t: new['runtimeText'] if m.group(0) == old['runtimeText'] and not _skip(t, m.start(), True) else m.group(0), t)
+            t = RUNTIME_RX.sub(lambda m, t=t: new['runtimeText'] if m.group(0) == old['runtimeText'] and not _skip(t, m.start(), True)
+                               and not _ref_length_kept(brief, place, t, m.start(), m.group(0), old['runtimeText']) else m.group(0), t)
             for m in RUNTIME_RX.finditer(t):
                 fig = m.group(0)
                 if fig == new['runtimeText']: continue
+                if _ref_length_kept(brief, place, t, m.start(), fig, old['runtimeText']): continue   # the reference's own length: never stale
                 v = int(m.group(1)) * 60 + int(m.group(2))
                 near = (near_ok and old_s is not None and not _skip(t, m.start(), True) and not _about_reference(t, m.start()) and RUNTIME_SAID.search(_local(t, m.start())[0])
                         and abs(v - old_s) <= max(20, 0.2 * old_s))
                 if fig == old['runtimeText'] or near:
-                    stale.append(f"{P} still {_says(place)} {fig}; {film} is now {new['runtimeText']}.")
+                    stale.append((f"{P} still {_says(place)} {fig}; {film} is now {new['runtimeText']}.", fig != old['runtimeText']))
                     break
         for f, fol, word in NUM_FIGURES:
             if f not in changed or f not in old or f not in new: continue
@@ -703,18 +798,45 @@ def update_other_statements(brief, old, new, changed):
                 near = near_ok and not _skip(t, m.start(), False) and not _about_reference(t, m.start()) and abs(n - old[f]) <= max(2, 0.25 * old[f])
                 if n == old[f] or near:
                     have = f"{new[f]} spoken words" if f == 'words' else f"{new[f]} {word}"
-                    stale.append(f"{P} still {_says(place)} {n} {word}; {'the script' if f == 'words' else film} now has {have}.")
+                    stale.append((f"{P} still {_says(place)} {n} {word}; {'the script' if f == 'words' else film} now has {have}.", n != old[f]))
                     break
         if t != t0: cont[k] = t
-        warns += [{'rowId': None, 'level': 'judge', 'text': x} for x in stale]
+        warns += [dict({'rowId': None, 'level': 'judge', 'text': x}, **({'staleBefore': True} if before else {})) for x, before in stale]
     return warns
 
 
 # ------------------------------------------------------------------------------------------------ operations
-def apply_ops(brief, ops):
-    """Applies edit / insert / delete ops in order. -> (changed ids, removed ids, warnings)"""
+ADD_TEXT_MAX = 2000
+
+
+def add_text_slot(brief, pid):
+    """(list, index) of the entry a new entry may follow: a place that is one string of a list of strings (Cast, Sets, the
+    spec, the export notes, a value of the Format table), never a Strategy field (a name and its value) or a lone string.
+    Raises not_applicable otherwise."""
+    slot = brief.place_slot(pid) if isinstance(pid, str) else None
+    if slot is None: raise OpError('not_applicable', 'The entry the new one follows is not in the brief.')
+    _place, cont, k = slot
+    if (not isinstance(cont, list) or not isinstance(k, int) or not all(isinstance(x, str) for x in cont)
+            or pid.startswith('strategy') or not re.search(r'\[\d+\]$', pid)):
+        raise OpError('not_applicable', 'A new entry can only follow an entry of a list (Cast, Sets, the spec, the notes).')
+    return cont, k
+
+
+def _record_authored(brief, rid, fld, val):
+    """editor.authored[rowId][field] = the strategist's own words (an empty cell drops the entry)."""
+    a = brief.editor.setdefault('authored', {})
+    cell = a.setdefault(rid, {})
+    if isinstance(val, str) and val.strip(): cell[fld] = val
+    else: cell.pop(fld, None)
+    if not cell: a.pop(rid, None)
+
+
+def apply_ops(brief, ops, by=None):
+    """Applies edit / insert / delete / replace-text / add-text ops in order. by='strategist' records the cells as her own words in
+    editor.authored. -> (changed ids, removed ids, warnings, hook edits)"""
     changed, removed, warns, hook_edits = [], [], [], []
     rows, ids = brief.rows, brief.ids
+    mine = by == 'strategist'
     for op in ops:
         kind = op.get('op')
         if kind == 'edit':
@@ -726,7 +848,28 @@ def apply_ops(brief, ops):
             if rows[i].get(fld, '') != val:
                 rows[i][fld] = val
                 if fld == 'line' and row_kind(rows[i]['label']) == 'hook' and key(rows[i]['label']) != 'HOOK 1': hook_edits.append(ids[i])
+            if mine: _record_authored(brief, ids[i], fld, val)
             changed.append(ids[i])
+        elif kind == 'replace-text':
+            # one exact replacement in a place outside the script table (only reachable through a suggestion)
+            slot = brief.place_slot(op.get('place'))
+            if slot is None: raise OpError('not_applicable', 'That place is not in the brief.')
+            _place, cont, k = slot
+            cur, val = op.get('current'), op.get('value')
+            if not isinstance(cur, str) or not cur or not isinstance(val, str): raise OpError('bad_op', 'The words to replace or the new words are missing.')
+            n = cont[k].count(cur)
+            if n != 1:
+                raise OpError('not_applicable', 'The words to replace are no longer in that place.' if n == 0 else 'The words to replace appear more than once in that place.')
+            cont[k] = cont[k].replace(cur, val, 1)
+        elif kind == 'add-text':
+            # a new entry in a list place (a new set, a new cast member, a new export note), straight after the entry named
+            # by afterPlace (only reachable through the engine's answer to "Apply it" on a card outside the table)
+            pid = op.get('afterPlace')
+            cont, k = add_text_slot(brief, pid)
+            val = op.get('value')
+            if not isinstance(val, str) or not val.strip(): raise OpError('bad_op', 'The new entry has no words.')
+            if len(val) > ADD_TEXT_MAX: raise OpError('bad_op', 'The new entry is too long.')
+            cont.insert(k + 1, val)
         elif kind == 'insert':
             after = op.get('afterRowId')
             i = 0 if after in (None, '') else brief.index_of(after) + 1
@@ -738,6 +881,8 @@ def apply_ops(brief, ops):
             new['label'] = label_for_insert(rows, i, spec.get('labelHint'))
             relab = renumber_after_insert(rows, i)
             mapping = _mapping(rows, relab, skip={i})
+            if mine:
+                for f in EDIT_FIELDS: _record_authored(brief, rid, f, new[f])
             changed.append(rid)
             changed.extend(ids[j] for j in relab if j != i)
             changed.extend(rewrite_references(brief, mapping))
@@ -752,6 +897,7 @@ def apply_ops(brief, ops):
             # mentions of the removed row's label, found before the other labels move into its place
             mentions = [] if shared or not gkey else list(dict.fromkeys(find_mentions(brief, [gkey])))
             removed.append(gid)
+            (brief.editor.get('authored') or {}).pop(gid, None)
             changed.extend(ids[j] for j in relab)
             changed.extend(rewrite_references(brief, mapping))
             for place, k in mentions:
@@ -776,15 +922,27 @@ def _mapping(rows, relab, skip=()):
     return m
 
 
-def full_apply(brief, ops):
+def trial_apply(brief, ops, by=None):
+    """Applies ops in memory and brings the statements and doc.json up to date, without saving or checking.
+    -> (changed ids, removed ids, statement warnings)"""
     old = brief.facts()
-    changed, removed, warns, hook_edits = apply_ops(brief, ops)
+    changed, removed, warns, hook_edits = apply_ops(brief, ops, by=by)
     new = brief.facts()
     warns += update_statements(brief, old, new, hook_edits)
     brief.rebuild()
-    checks = brief.run_check()
-    brief.editor['warnings'] = dedupe_warnings(warns + checks)
+    return changed, removed, warns
+
+
+def commit(brief, warns, checks=None):
+    """Saves a brief changed by trial_apply (one snapshot, one undo step). checks: the check lines already run on it."""
+    if checks is None: checks = brief.run_check()
+    brief.editor['warnings'] = dedupe_warnings([{k: w.get(k) for k in ('rowId', 'level', 'text')} for w in warns] + list(checks))
     brief.save(snapshot=True)
+
+
+def full_apply(brief, ops, by=None):
+    changed, removed, warns = trial_apply(brief, ops, by=by)
+    commit(brief, warns)
     return changed, removed
 
 

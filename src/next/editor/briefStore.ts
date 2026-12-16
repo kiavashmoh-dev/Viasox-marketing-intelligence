@@ -20,9 +20,9 @@
  */
 
 import { useSyncExternalStore } from 'react';
-import type { Brief, BriefRow, RegenRequest, RowField } from '../engine/engineTypes';
+import type { Brief, BriefRow, RegenRequest, RegressProblem, RowField } from '../engine/engineTypes';
 import { noteEngineError } from '../engine/engineConnection';
-import { toEngineError } from '../engine/engineErrors';
+import { regressProblems, toEngineError } from '../engine/engineErrors';
 import type { EngineErrorCode } from '../engine/engineTypes';
 import { editorClient } from './editorClient';
 import { changedRowIds, labelKey } from './editorFormat';
@@ -67,7 +67,15 @@ export interface BriefState {
   flash: { ids: readonly string[]; token: number };
 }
 
-export type ActionResult = { ok: true } | { ok: false; message: string; code: EngineErrorCode };
+export type ActionResult =
+  | { ok: true }
+  | {
+      ok: false;
+      message: string;
+      code: EngineErrorCode;
+      /** For 'would_regress': the problems the change would have added (the brief did not move). */
+      problems?: readonly RegressProblem[];
+    };
 
 /** The key a new row below `rowId` works under. */
 export const afterKey = (rowId: string) => `after:${rowId}`;
@@ -262,8 +270,10 @@ export function runOnBrief(id: string, change: QueuedChange): Promise<ActionResu
     } catch (err) {
       const e = toEngineError(err);
       noteEngineError(e);
-      setRow(id, change.key, { phase: 'error', work: change.work, message: e.message });
-      return { ok: false, message: e.message, code: e.code };
+      const problems = regressProblems(e);
+      // A refused change is no fault of the row: its card lists what it would add.
+      setRow(id, change.key, problems ? null : { phase: 'error', work: change.work, message: e.message });
+      return problems ? { ok: false, message: e.message, code: e.code, problems } : { ok: false, message: e.message, code: e.code };
     } finally {
       set(id, (s) => ({ pending: Math.max(0, s.pending - 1) }));
     }

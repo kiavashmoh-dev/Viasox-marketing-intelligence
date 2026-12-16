@@ -1,8 +1,9 @@
 /**
  * Where each review suggestion shows on the page, for the brief as it is
  * now: under its row, between two rows (a row to add), or with the review's
- * header when it concerns a place outside the table. Plus the filter, the
- * markers beside script lines, and what is left to do.
+ * header when it concerns a place outside the table (a change-place card, or
+ * a row that is gone). Plus the filter, the markers beside script lines, and
+ * what is left to do.
  *
  * Pure: no React, no browser APIs.
  */
@@ -16,6 +17,8 @@ export type RankFilter = 'all' | 1 | 2 | 3;
 export interface SuggestionFilter {
   rank: RankFilter;
   openOnly: boolean;
+  /** Leave out the open ones the supervisor does not recommend (their cards are folded otherwise). */
+  hideNotRecommended?: boolean;
 }
 
 export interface PlacedSuggestion {
@@ -38,6 +41,8 @@ export interface SuggestionSet {
   firstShownId: string | null;
   /** Open members that can be applied as written now. */
   acceptable: number;
+  /** Open members outside the table that the engine carries out one by one ("Apply it"), after the others. */
+  engine: number;
   /** Open members. */
   open: number;
 }
@@ -58,6 +63,8 @@ export interface ReviewPlacement {
   total: number;
   /** Shown after the filter. */
   shown: number;
+  /** Open suggestions the supervisor does not recommend (all ranks, before the filter). */
+  notRecommended: number;
   /** Sets of two or more suggestions, keyed by setKey(). */
   sets: Map<string, SuggestionSet>;
 }
@@ -77,6 +84,7 @@ function placeName(s: ReviewSuggestion, rows: ReadonlyMap<string, BriefRow>): st
   const anchor = suggestionAnchor(s);
   const row = anchor ? rows.get(anchor) : undefined;
   if (s.kind === 'add-row') return `new after ${row ? labelKey(row.label) : (s.afterRow ?? 'a row')}`;
+  if (s.kind === 'change-place') return s.row?.trim() || 'outside the table';
   return row ? labelKey(row.label) : s.row ? labelKey(s.row) : 'outside the table';
 }
 
@@ -100,9 +108,16 @@ export function setApplyOrder(brief: Brief, members: readonly ReviewSuggestion[]
   return [...[...edits].sort(byPlace), ...structure];
 }
 
+/** A set's member the engine carries out after the set's ready ones: open, outside the table, not one the
+ *  engine already found nothing to change for. */
+export function setEngineMember(s: ReviewSuggestion, rows: ReadonlyMap<string, BriefRow>): boolean {
+  return s.state === 'open' && !s.nothingToChange && suggestionMode(s, rows) === 'outside';
+}
+
 export function passes(s: ReviewSuggestion, f: SuggestionFilter): boolean {
   if (f.rank !== 'all' && s.rank !== f.rank) return false;
   if (f.openOnly && s.state !== 'open') return false;
+  if (f.hideNotRecommended && s.state === 'open' && s.supervisor?.stamp === 'not-recommended') return false;
   return true;
 }
 
@@ -117,6 +132,7 @@ export function placeSuggestions(brief: Brief, suggestions: readonly ReviewSugge
     open: 0,
     total: suggestions.length,
     shown: 0,
+    notRecommended: 0,
     sets: new Map(),
   };
   const index = new Map(brief.rows.map((r, i) => [r.id, i] as const));
@@ -143,11 +159,13 @@ export function placeSuggestions(brief: Brief, suggestions: readonly ReviewSugge
       names,
       firstShownId: shown.find((s) => s.state === 'open')?.id ?? null,
       acceptable: open.filter((s) => suggestionMode(s, rows) === 'accept').length,
+      engine: open.filter((s) => setEngineMember(s, rows)).length,
       open: open.length,
     });
   }
   for (const s of suggestions) {
     if (s.state === 'open') out.open += 1;
+    if (s.state === 'open' && s.supervisor?.stamp === 'not-recommended') out.notRecommended += 1;
     const mode = suggestionMode(s, rows);
     const anchor = suggestionAnchor(s);
     if (s.state === 'open' && anchor && rows.has(anchor)) {

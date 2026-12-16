@@ -6,19 +6,27 @@
  * Pure: no browser APIs (checked by scripts/dev/check-engine-client.mjs).
  */
 
-import type { EngineErrorCode, EngineHealth } from './engineTypes';
+import type { EngineErrorCode, EngineHealth, RegressProblem } from './engineTypes';
 
 export class EngineError extends Error {
   readonly code: EngineErrorCode;
   /** The HTTP status, when the engine answered. */
   readonly status: number | null;
+  /** For 'would_regress': the problems the change would add (empty otherwise). */
+  readonly problems: readonly RegressProblem[];
 
-  constructor(code: EngineErrorCode, message?: string, status: number | null = null) {
+  constructor(code: EngineErrorCode, message?: string, status: number | null = null, problems: readonly RegressProblem[] = []) {
     super(message && message.trim() ? message.trim() : DEFAULT_MESSAGES[code]);
     this.name = 'EngineError';
     this.code = code;
     this.status = status;
+    this.problems = problems;
   }
+}
+
+/** The problems a refused change would add, when the error is the engine's 409 would_regress; else null. */
+export function regressProblems(err: unknown): readonly RegressProblem[] | null {
+  return err instanceof EngineError && err.code === 'would_regress' ? err.problems : null;
 }
 
 /** What each kind of failure means and what to do, when the engine gave no sentence. */
@@ -31,6 +39,8 @@ export const DEFAULT_MESSAGES: Record<EngineErrorCode, string> = {
   busy: 'The engine is still working on something else. Wait for it to finish, then try again.',
   bad_request: 'The engine could not use that. Check what you sent and try again.',
   failed: 'The engine ran into a problem. Try again; if it happens again, look at the engine window for details.',
+  would_regress: 'This would add a problem to the brief, so nothing was changed.',
+  nothing_to_change: 'There is nothing in the brief to change for this one.',
 };
 
 const CODES = new Set<string>(Object.keys(DEFAULT_MESSAGES));
@@ -79,11 +89,14 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 export function engineErrorFromResponse(status: number, body: unknown): EngineError {
   let serverCode = '';
   let message = '';
+  let problems: RegressProblem[] = [];
   if (isRecord(body)) {
     const e = body.error;
     if (isRecord(e)) {
       if (typeof e.code === 'string') serverCode = e.code.trim().toLowerCase();
       if (typeof e.message === 'string') message = e.message;
+      // The list may sit in the error or beside it.
+      problems = problemList(e.new ?? body.new);
     } else if (typeof e === 'string') {
       message = e;
     }
@@ -98,7 +111,25 @@ export function engineErrorFromResponse(status: number, body: unknown): EngineEr
     code = 'unauthorised';
     message = '';
   }
-  return new EngineError(code, plainWords(message), status);
+  // A refused change is told in this page's words (the list carries the detail).
+  if (code === 'would_regress') message = '';
+  return new EngineError(code, plainWords(message), status, code === 'would_regress' ? problems : []);
+}
+
+/** `[{text, level?, rowId?}]` (or bare strings) → the problems; anything else is dropped. */
+function problemList(v: unknown): RegressProblem[] {
+  if (!Array.isArray(v)) return [];
+  const out: RegressProblem[] = [];
+  for (const x of v) {
+    if (typeof x === 'string' && x.trim()) out.push({ text: x.trim() });
+    else if (isRecord(x) && typeof x.text === 'string' && x.text.trim()) {
+      const p: RegressProblem = { text: x.text.trim() };
+      if (typeof x.level === 'string') p.level = x.level;
+      if (typeof x.rowId === 'string' || x.rowId === null) p.rowId = x.rowId as string | null;
+      out.push(p);
+    }
+  }
+  return out;
 }
 
 /** The engine's own sentences call it "the helper": this page calls it "the engine". */
