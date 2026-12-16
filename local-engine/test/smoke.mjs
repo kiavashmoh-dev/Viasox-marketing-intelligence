@@ -1080,12 +1080,34 @@ async function main() {
         return `--model ${SUPERVISOR_MODEL} whatever the config says; another model fails: "${wrong.error}"`;
       } finally { delete process.env.MOCK_MODEL; if (saved !== undefined) process.env[BG_WAIT_VAR] = saved; }
     });
+    await step('a format moves to its own skill when that skill is installed, and not before', async () => {
+      const { loadConfig } = await import(path.join(ROOT, 'lib', 'config.mjs'));
+      const { skillFor, shortFor, ruleFiles, quotedRuleFiles } = await import(path.join(ROOT, 'lib', 'formats.mjs'));
+      const cdir = path.join(tmp, 'cfg-own'); fs.mkdirSync(cdir, { recursive: true });
+      fs.writeFileSync(path.join(cdir, 'config.json'), JSON.stringify({ token: 'mock' }));
+      const base = loadConfig({ configDir: cdir, workspace: path.join(tmp, 'ws-own') });
+      const cfg = { ...base, skillsDir: path.join(tmp, 'own-skills') };
+      fs.mkdirSync(cfg.skillsDir, { recursive: true });
+      const of = (f) => [skillFor(cfg, f), shortFor(cfg, f)].join('/');
+      assert(of('ai-drama') === 'ai-drama-scripts/drama', of('ai-drama'));
+      assert(of('ai-animation') === 'weekly-scripts/', `before: ${of('ai-animation')}`);
+      assert(quotedRuleFiles('ai-animation').includes('references/kinds/ai-animation.md'), 'before: the general rule file');
+      const own = path.join(cfg.skillsDir, 'ai-animation-scripts'); fs.mkdirSync(own, { recursive: true }); fs.writeFileSync(path.join(own, 'SKILL.md'), 'x');
+      assert(of('ai-animation') === 'ai-animation-scripts/animation', `after: ${of('ai-animation')}`);
+      for (const f of ['ai-song', 'ai-lifestyle', 'editing', 'ugc', 'gif', 'founder', 'agc']) assert(of(f) === 'weekly-scripts/', `${f}: ${of(f)}`);
+      const named = [...quotedRuleFiles('ai-animation', { short: 'animation' }), ...ruleFiles('ai-animation', { short: 'animation' })];
+      const real = path.join(base.skillsDir, 'ai-animation-scripts');
+      if (!fs.existsSync(real)) return 'the switch works; the real skill is not on this machine';
+      const gone = named.filter((f) => !fs.existsSync(path.join(real, f)));
+      assert(!gone.length, `not in the installed skill: ${gone.join(', ')}`);
+      return 'general skill before, own skill after; every file the engine names is in the installed one';
+    });
     await step('real engine (mock claude): a rewrite session starts with the product truth and the line rules quoted', async () => {
       const { loadConfig } = await import(path.join(ROOT, 'lib', 'config.mjs'));
       const { Workspace } = await import(path.join(ROOT, 'lib', 'store.mjs'));
       const { createClaudeEngine } = await import(path.join(ROOT, 'lib', 'engine', 'claude.mjs'));
       const { regen } = await import(path.join(ROOT, 'lib', 'briefs.mjs'));
-      const { quotedRuleFiles, skillFor } = await import(path.join(ROOT, 'lib', 'formats.mjs'));
+      const { quotedRuleFiles, skillFor, shortFor } = await import(path.join(ROOT, 'lib', 'formats.mjs'));
       const bin = path.join(tmp, 'mockbin2'); fs.mkdirSync(bin, { recursive: true });
       const mock = path.join(bin, 'claude'); fs.writeFileSync(mock, MOCK_REGEN, { mode: 0o755 });
       const cdir = path.join(tmp, 'cfg-mock'); fs.mkdirSync(cdir, { recursive: true });
@@ -1106,7 +1128,7 @@ async function main() {
       const runDir = path.join(ws.briefDir(S.brief.id), '.engine');
       const prompts = () => fs.readdirSync(runDir).filter((f) => f.startsWith('prompt-')).sort();
       const first = fs.readFileSync(path.join(runDir, prompts()[0]), 'utf8');
-      const quoted = quotedRuleFiles(meta.formatId);
+      const quoted = quotedRuleFiles(meta.formatId, { short: shortFor(cfg, meta.formatId) });
       for (const f of quoted) {
         const text = fs.readFileSync(path.join(skillDir, f), 'utf8').trim();
         assert(first.includes(text), `the first prompt does not carry ${f}`);

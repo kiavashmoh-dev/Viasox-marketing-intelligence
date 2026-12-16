@@ -12,6 +12,8 @@
   "skillsDir": "~/.claude/skills",
   "skills": {
     "drama": "ai-drama-scripts",
+    "animation": "ai-animation-scripts",
+    "song": "ai-song-scripts",
     "writing": "weekly-scripts",
     "review": "comprehensive-review",
     "supervisor": "supervisor"

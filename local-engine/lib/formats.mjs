@@ -16,9 +16,31 @@ export const FORMATS = {
 
 export const isFormat = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(FORMATS, id);
 
-export function skillFor(cfg, formatId) {
-  return formatId === 'ai-drama' ? cfg.skills.drama : cfg.skills.writing;
+// Formats with a skill of their own: its key in the config's `skills`, and the short name its own files carry
+// (references/<short>-checks.md, crafting-our-<short>.md, <short>-brief-and-production.md). A format moves to its
+// own skill the moment that skill is installed; until then the general writing skill writes it.
+const OWN = {
+  'ai-drama': { key: 'drama', short: 'drama' },
+  'ai-animation': { key: 'animation', short: 'animation' },
+  'ai-song': { key: 'song', short: 'song' },
+};
+
+function ownSkill(cfg, formatId) {
+  const o = Object.prototype.hasOwnProperty.call(OWN, formatId) ? OWN[formatId] : null;
+  const name = o && cfg.skills[o.key];
+  if (!name) return null;
+  if (formatId !== 'ai-drama' && !fs.existsSync(path.join(cfg.skillsDir, name, 'SKILL.md'))) return null;
+  return { name, short: o.short };
 }
+
+export function skillFor(cfg, formatId) {
+  return ownSkill(cfg, formatId)?.name || cfg.skills.writing;
+}
+
+// The short name of the format's own files, or null when the general writing skill writes it.
+export const shortFor = (cfg, formatId) => ownSkill(cfg, formatId)?.short || null;
+
+const defaultShort = (formatId) => (formatId === 'ai-drama' ? 'drama' : null);
 
 const WEEKLY_KIND = {
   'ai-animation': ['references/kinds/ai-animation.md'],
@@ -32,10 +54,10 @@ const WEEKLY_KIND = {
 };
 
 // Paths relative to the skill folder, in reading order: every rule file a regeneration session works from.
-export function ruleFiles(formatId, { promo = false } = {}) {
-  if (formatId === 'ai-drama') {
+export function ruleFiles(formatId, { promo = false, short = defaultShort(formatId) } = {}) {
+  if (short) {
     return ['SKILL.md', 'references/standing-rules.md', 'references/viasox-basics.md', 'references/brief-format.md',
-      'references/drama-brief-and-production.md', 'references/crafting-our-drama.md',
+      `references/${short}-brief-and-production.md`, `references/crafting-our-${short}.md`,
       ...(promo ? ['references/cross-format-promo.md'] : [])];
   }
   return ['SKILL.md', 'references/standing-rules.md', 'references/viasox-basics.md', 'references/brief-format.md',
@@ -46,9 +68,9 @@ export function ruleFiles(formatId, { promo = false } = {}) {
 // format's own line rules. The engine quotes their text into the session's first prompt (read from the
 // installed skill at run time), so they cannot be skipped. Every other file of ruleFiles() is named, to
 // be read when needed (they are long: SKILL.md, the standing rules, the adapting and drama guides).
-export function quotedRuleFiles(formatId, { promo = false } = {}) {
-  if (formatId === 'ai-drama') {
-    return ['references/viasox-basics.md', 'references/brief-format.md', 'references/drama-checks.md',
+export function quotedRuleFiles(formatId, { promo = false, short = defaultShort(formatId) } = {}) {
+  if (short) {
+    return ['references/viasox-basics.md', 'references/brief-format.md', `references/${short}-checks.md`,
       ...(promo ? ['references/cross-format-promo.md'] : [])];
   }
   return ['references/viasox-basics.md', 'references/brief-format.md', ...(WEEKLY_KIND[formatId] || []),

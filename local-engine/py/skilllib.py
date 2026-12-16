@@ -15,10 +15,16 @@ PYTHON = os.environ.get('VX_PYTHON') or sys.executable or '/usr/bin/python3'
 _loaded = {}
 
 
+# Formats with a skill of their own (the same table as lib/formats.mjs): used once that skill is installed.
+OWN = {'ai-drama': 'ai-drama-scripts', 'ai-animation': 'ai-animation-scripts', 'ai-song': 'ai-song-scripts'}
+
+
 def skill_for_format(format_id):
-    """ai-drama-scripts for an AI drama; weekly-scripts for every other format."""
-    name = 'ai-drama-scripts' if format_id == 'ai-drama' else 'weekly-scripts'
-    return os.path.join(SKILLS_DIR, name)
+    """The format's own skill when it is installed, else weekly-scripts. An AI drama always names its own."""
+    name = OWN.get(format_id)
+    if name and (format_id == 'ai-drama' or os.path.exists(os.path.join(SKILLS_DIR, name, 'SKILL.md'))):
+        return os.path.join(SKILLS_DIR, name)
+    return os.path.join(SKILLS_DIR, 'weekly-scripts')
 
 
 def scripts_dir(skill):

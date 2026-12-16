@@ -1123,6 +1123,21 @@ def t31():
     assert not hidden(os.path.join(out, 'editor.json')), 'editor.json is still hidden'
     return 'no dotted names; the mark is cleared on save and on export'
 
+
+@test("32 a format's own skill is used once it is installed, and the general one before that")
+def t32():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import skilllib
+    keep, d = skilllib.SKILLS_DIR, os.path.join(WORK, 'own-skills'); os.makedirs(d)
+    name = lambda f: os.path.basename(skilllib.skill_for_format(f))
+    try:
+        skilllib.SKILLS_DIR = d
+        assert name('ai-drama') == 'ai-drama-scripts' and name('ai-animation') == 'weekly-scripts'
+        os.makedirs(os.path.join(d, 'ai-animation-scripts')); open(os.path.join(d, 'ai-animation-scripts', 'SKILL.md'), 'w').close()
+        assert name('ai-animation') == 'ai-animation-scripts' and name('editing') == name('gif') == 'weekly-scripts'
+    finally: skilllib.SKILLS_DIR = keep
+    return 'general before, own after; formats with no skill of their own stay on the general one'
+
 if __name__ == '__main__':
     failed = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")

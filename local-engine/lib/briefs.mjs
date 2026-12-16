@@ -8,7 +8,7 @@ import { err } from './http.mjs';
 import { newId, readJsonFile, writeJsonFile, withLock, nowIso } from './store.mjs';
 import { logFor } from './events.mjs';
 import { split, fill, dataBlock } from './prompts.mjs';
-import { FORMATS, isFormat, skillFor, ruleFiles, quotedRuleFiles } from './formats.mjs';
+import { FORMATS, isFormat, skillFor, shortFor, ruleFiles, quotedRuleFiles } from './formats.mjs';
 import { parseAnswer } from './engine/index.mjs';
 import { reopenUndone, latestReviewOf } from './reviews.mjs'; // circular on purpose: used only inside calls
 
@@ -150,7 +150,8 @@ function primeText(ctx, id, meta) {
   const skillDir = path.join(ctx.cfg.skillsDir, skill);
   const promo = /sale|promo|black friday|cyber monday|prime day|we made too much/i.test(`${meta.name} ${meta.campaign || ''}`);
   // The short must-read files go in as text, read from the installed skill now; the rest are named.
-  const quoted = quotedRuleFiles(formatId, { promo });
+  const short = shortFor(ctx.cfg, formatId);
+  const quoted = quotedRuleFiles(formatId, { promo, short });
   const quotedRules = quoted.map((f) => {
     const p = path.join(skillDir, f);
     let text = null;
@@ -159,7 +160,7 @@ function primeText(ctx, id, meta) {
       ? `(The file \`${p}\` is not in the installed skill; go on without it.)`
       : `<<<FILE ${p}>>>\n${text}\n<<<END FILE ${f}>>>`;
   }).join('\n\n');
-  const onNeed = ruleFiles(formatId, { promo }).filter((f) => !quoted.includes(f) && fs.existsSync(path.join(skillDir, f)));
+  const onNeed = ruleFiles(formatId, { promo, short }).filter((f) => !quoted.includes(f) && fs.existsSync(path.join(skillDir, f)));
   const [prime] = split('regen.md');
   return fill(prime, {
     formatLabel: FORMATS[formatId], skill, skillDir,
