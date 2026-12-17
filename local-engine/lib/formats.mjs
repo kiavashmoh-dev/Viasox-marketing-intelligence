@@ -24,6 +24,7 @@ const OWN = {
   'ai-animation': { key: 'animation', short: 'animation' },
   'ai-song': { key: 'song', short: 'song' },
   'ai-lifestyle': { key: 'lifestyle', short: 'lifestyle' },
+  editing: { key: 'editing', short: 'editing' },
 };
 
 function ownSkill(cfg, formatId) {

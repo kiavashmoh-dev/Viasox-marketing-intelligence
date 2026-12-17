@@ -1096,7 +1096,7 @@ async function main() {
       assert(of('ai-animation') === 'ai-animation-scripts/animation', `after: ${of('ai-animation')}`);
       for (const f of ['ai-song', 'ai-lifestyle', 'editing', 'ugc', 'gif', 'founder', 'agc']) assert(of(f) === 'weekly-scripts/', `${f}: ${of(f)}`);
       const here = [];
-      for (const f of ['ai-drama', 'ai-animation', 'ai-song', 'ai-lifestyle']) {
+      for (const f of ['ai-drama', 'ai-animation', 'ai-song', 'ai-lifestyle', 'editing']) {
         const short = shortFor(base, f);
         if (!short) continue; // its own skill is not on this machine
         const real = path.join(base.skillsDir, skillFor(base, f));

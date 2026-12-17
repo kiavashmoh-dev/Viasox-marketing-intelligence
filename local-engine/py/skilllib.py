@@ -17,7 +17,7 @@ _loaded = {}
 
 # Formats with a skill of their own (the same table as lib/formats.mjs): used once that skill is installed.
 OWN = {'ai-drama': 'ai-drama-scripts', 'ai-animation': 'ai-animation-scripts', 'ai-song': 'ai-song-scripts',
-       'ai-lifestyle': 'ai-lifestyle-scripts'}
+       'ai-lifestyle': 'ai-lifestyle-scripts', 'editing': 'editing-scripts'}
 
 
 def skill_for_format(format_id):
