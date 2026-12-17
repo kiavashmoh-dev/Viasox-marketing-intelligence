@@ -1095,12 +1095,17 @@ async function main() {
       const own = path.join(cfg.skillsDir, 'ai-animation-scripts'); fs.mkdirSync(own, { recursive: true }); fs.writeFileSync(path.join(own, 'SKILL.md'), 'x');
       assert(of('ai-animation') === 'ai-animation-scripts/animation', `after: ${of('ai-animation')}`);
       for (const f of ['ai-song', 'ai-lifestyle', 'editing', 'ugc', 'gif', 'founder', 'agc']) assert(of(f) === 'weekly-scripts/', `${f}: ${of(f)}`);
-      const named = [...quotedRuleFiles('ai-animation', { short: 'animation' }), ...ruleFiles('ai-animation', { short: 'animation' })];
-      const real = path.join(base.skillsDir, 'ai-animation-scripts');
-      if (!fs.existsSync(real)) return 'the switch works; the real skill is not on this machine';
-      const gone = named.filter((f) => !fs.existsSync(path.join(real, f)));
-      assert(!gone.length, `not in the installed skill: ${gone.join(', ')}`);
-      return 'general skill before, own skill after; every file the engine names is in the installed one';
+      const here = [];
+      for (const f of ['ai-drama', 'ai-animation', 'ai-song', 'ai-lifestyle']) {
+        const short = shortFor(base, f);
+        if (!short) continue; // its own skill is not on this machine
+        const real = path.join(base.skillsDir, skillFor(base, f));
+        if (!fs.existsSync(real)) continue;
+        const gone = [...quotedRuleFiles(f, { short }), ...ruleFiles(f, { short })].filter((x) => !fs.existsSync(path.join(real, x)));
+        assert(!gone.length, `${f}: not in the installed skill: ${gone.join(', ')}`);
+        here.push(skillFor(base, f));
+      }
+      return `general skill before, own skill after; every file the engine names is in the installed ones (${here.join(', ') || 'none on this machine'})`;
     });
     await step('real engine (mock claude): a rewrite session starts with the product truth and the line rules quoted', async () => {
       const { loadConfig } = await import(path.join(ROOT, 'lib', 'config.mjs'));

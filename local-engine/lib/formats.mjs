@@ -23,6 +23,7 @@ const OWN = {
   'ai-drama': { key: 'drama', short: 'drama' },
   'ai-animation': { key: 'animation', short: 'animation' },
   'ai-song': { key: 'song', short: 'song' },
+  'ai-lifestyle': { key: 'lifestyle', short: 'lifestyle' },
 };
 
 function ownSkill(cfg, formatId) {
